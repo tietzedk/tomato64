@@ -1437,6 +1437,162 @@ static void nat_table(void)
 	ipt_write("COMMIT\n");
 }
 
+enum {
+	FW_VLAN_BLOCK_TELNET = 1 << 0,
+	FW_VLAN_BLOCK_OPENVPN = 1 << 1,
+	FW_VLAN_BLOCK_FTP = 1 << 2,
+	FW_VLAN_BLOCK_SNMP = 1 << 3,
+	FW_VLAN_BLOCK_WIREGUARD = 1 << 4,
+	FW_VLAN_BLOCK_PPTP = 1 << 5,
+	FW_VLAN_BLOCK_SAMBA = 1 << 6,
+	FW_VLAN_BLOCK_TRANSMISSION = 1 << 7,
+	FW_VLAN_BLOCK_NGINX = 1 << 8,
+	FW_VLAN_BLOCK_UPNP = 1 << 9
+};
+
+static void filter_vlan_service_port(char *iptables, char *iface, char *protocol, int port)
+{
+	char port_str[6];
+
+	if (port <= 0 || port > 65535)
+		return;
+
+	snprintf(port_str, sizeof(port_str), "%d", port);
+	if (eval(iptables, "-I", "INPUT", "-i", iface, "-p", protocol,
+	         "--dport", port_str, "-j", "DROP") != 0) {
+		syslog(LOG_WARNING, "firewall: failed to block %s port %d on %s", protocol, port, iface);
+	}
+}
+
+#ifdef TCONFIG_PPTPD
+static void filter_vlan_service_protocol(char *iptables, char *iface, char *protocol)
+{
+	if (eval(iptables, "-I", "INPUT", "-i", iface, "-p", protocol, "-j", "DROP") != 0)
+		syslog(LOG_WARNING, "firewall: failed to block protocol %s on %s", protocol, iface);
+}
+#endif
+
+static void filter_vlan_local_services(char *iptables)
+{
+	char lanN_ifname[] = "lanXX_ifname";
+	char lanN_services[] = "lanXX_fw_vlan_services";
+	int listeners = nvram_get_int("http_lan_listeners");
+	unsigned int br;
+
+	if (!nvram_get_int("fw_strict_input"))
+		return;
+
+	for (br = 1; br < BRIDGE_COUNT; br++) {
+		get_bridge_nvram_key(br, "ifname", lanN_ifname, sizeof(lanN_ifname));
+		if (strncmp(nvram_safe_get(lanN_ifname), "br", 2) != 0 ||
+		    (listeners & (1 << (br - 1))) != 0)
+			continue;
+
+		get_bridge_nvram_key(br, "fw_vlan_services", lanN_services, sizeof(lanN_services));
+		int services = nvram_get_int(lanN_services);
+
+		if (nvram_get_int("http_enable"))
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp",
+			                         nvram_get_int("http_lanport"));
+		if (nvram_get_int("https_enable"))
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp",
+			                         nvram_get_int("https_lanport"));
+		filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp",
+		                         nvram_get_int("sshd_port"));
+
+		if (services & FW_VLAN_BLOCK_TELNET)
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp",
+			                         nvram_get_int("telnetd_port"));
+
+#ifdef TCONFIG_OPENVPN
+		if (services & FW_VLAN_BLOCK_OPENVPN) {
+			for (int unit = 1; unit <= OVPN_SERVER_MAX; unit++) {
+				char portkey[20], protokey[20];
+				char *protocol;
+
+				snprintf(portkey, sizeof(portkey), "vpns%d_port", unit);
+				snprintf(protokey, sizeof(protokey), "vpns%d_proto", unit);
+				protocol = (strncmp(nvram_safe_get(protokey), "udp", 3) == 0) ? "udp" : "tcp";
+				filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), protocol,
+				                         nvram_get_int(portkey));
+			}
+		}
+#endif
+
+#ifdef TCONFIG_WIREGUARD
+		if (services & FW_VLAN_BLOCK_WIREGUARD) {
+			for (int unit = 0; unit < WG_INTERFACE_MAX; unit++) {
+				char portkey[20];
+				char *configured_port;
+				char *end;
+				long port;
+
+				snprintf(portkey, sizeof(portkey), "wg%d_port", unit);
+				configured_port = nvram_safe_get(portkey);
+				port = strtol(configured_port, &end, 10);
+				if (*configured_port == '\0' || *end != '\0' || port < 1 || port > 65535)
+					port = 51820 + unit;
+				filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "udp", (int)port);
+			}
+		}
+#endif
+
+#ifdef TCONFIG_PPTPD
+		if (services & FW_VLAN_BLOCK_PPTP) {
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp", 1723);
+			filter_vlan_service_protocol(iptables, nvram_safe_get(lanN_ifname), "47");
+		}
+#endif
+
+#ifdef TCONFIG_SAMBASRV
+		if (services & FW_VLAN_BLOCK_SAMBA) {
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp", 139);
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp", 445);
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "udp", 137);
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "udp", 138);
+		}
+#endif
+
+#ifdef TCONFIG_BT
+		if (services & FW_VLAN_BLOCK_TRANSMISSION) {
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp",
+			                         nvram_get_int("bt_port"));
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "udp",
+			                         nvram_get_int("bt_port"));
+			if (nvram_get_int("bt_rpc_enable"))
+				filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp",
+				                         nvram_get_int("bt_port_gui"));
+		}
+#endif
+
+#ifdef TCONFIG_NGINX
+		if (services & FW_VLAN_BLOCK_NGINX) {
+			int port = nvram_get_int("nginx_port");
+			if (port <= 0 || port >= 65535)
+				port = 85;
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp", port);
+		}
+#endif
+
+		if (services & FW_VLAN_BLOCK_UPNP) {
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "udp", 1900);
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "udp", 5351);
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp",
+			                         nvram_get_int("upnp_port"));
+		}
+
+#ifdef TCONFIG_FTP
+		if (services & FW_VLAN_BLOCK_FTP)
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "tcp",
+			                         nvram_get_int("ftp_port"));
+#endif
+
+		if (services & FW_VLAN_BLOCK_SNMP)
+			filter_vlan_service_port(iptables, nvram_safe_get(lanN_ifname), "udp",
+			                         nvram_get_int("snmp_port"));
+	}
+}
+
 static void filter_input(void)
 {
 	char s[64];
@@ -1542,6 +1698,7 @@ static void filter_input(void)
 				}
 			}
 		}
+
 	}
 
 	ipt_write("-A INPUT -i %s -j ACCEPT\n", lanface[0]);
@@ -2679,6 +2836,12 @@ int start_firewall(void)
 	fix_chain_in_drop();
 
 	run_nvscript("script_fire", NULL, 1);
+
+	filter_vlan_local_services("iptables");
+#ifdef TCONFIG_IPV6
+	if (ipv6_enabled)
+		filter_vlan_local_services("ip6tables");
+#endif
 
 	allow_fastnat("firewall", can_enable_fastnat);
 	try_enabling_fastnat();

@@ -23,13 +23,25 @@
 <script>
 
 /* TOMATO64-REMOVE-BEGIN */
-//	<% nvram("block_wan,block_wan_limit,block_wan_limit_icmp,nf_loopback,fw_strict_input,ne_syncookies,DSCP_fix_enable,multicast_pass,multicast_lan,multicast_quickleave,multicast_custom,lan_ifname,udpxy_enable,udpxy_lan,udpxy_stats,udpxy_clients,udpxy_port,udpxy_wanface,ne_snat,emf_enable,force_igmpv2,wan_dhcp_pass,fw_blackhole,tcp_clamp_disable"); %>
+//	<% nvram("block_wan,block_wan_limit,block_wan_limit_icmp,nf_loopback,fw_strict_input,lan_fw_vlan_services,ne_syncookies,DSCP_fix_enable,multicast_pass,multicast_lan,multicast_quickleave,multicast_custom,lan_ifname,udpxy_enable,udpxy_lan,udpxy_stats,udpxy_clients,udpxy_port,udpxy_wanface,ne_snat,emf_enable,force_igmpv2,wan_dhcp_pass,fw_blackhole,tcp_clamp_disable"); %>
 /* TOMATO64-REMOVE-END */
 /* TOMATO64-BEGIN */
-//	<% nvram("block_wan,block_wan_limit,block_wan_limit_icmp,nf_loopback,fw_strict_input,ne_syncookies,DSCP_fix_enable,multicast_pass,multicast_lan,multicast_quickleave,multicast_custom,lan_ifname,udpxy_enable,udpxy_lan,udpxy_stats,udpxy_clients,udpxy_port,udpxy_wanface,ne_snat,emf_enable,force_igmpv2,wan_dhcp_pass,fw_blackhole,tcp_clamp_disable,flow_offloading,wed_offloading,bridger_enable,packet_steering,steering_flows,steering_flows_custom"); %>
+//	<% nvram("block_wan,block_wan_limit,block_wan_limit_icmp,nf_loopback,fw_strict_input,lan_fw_vlan_services,ne_syncookies,DSCP_fix_enable,multicast_pass,multicast_lan,multicast_quickleave,multicast_custom,lan_ifname,udpxy_enable,udpxy_lan,udpxy_stats,udpxy_clients,udpxy_port,udpxy_wanface,ne_snat,emf_enable,force_igmpv2,wan_dhcp_pass,fw_blackhole,tcp_clamp_disable,flow_offloading,wed_offloading,bridger_enable,packet_steering,steering_flows,steering_flows_custom"); %>
 /* TOMATO64-END */
 
 var cprefix = 'advanced_firewall';
+var vlanServiceOptions = [
+	{ id: 'telnet', bit: 1, title: 'Telnet' },
+	{ id: 'openvpn', bit: 2, title: 'OpenVPN servers' },
+	{ id: 'ftp', bit: 4, title: 'FTP server' },
+	{ id: 'snmp', bit: 8, title: 'SNMP' },
+	{ id: 'wireguard', bit: 16, title: 'WireGuard' },
+	{ id: 'pptp', bit: 32, title: 'PPTP' },
+	{ id: 'samba', bit: 64, title: 'Samba' },
+	{ id: 'transmission', bit: 128, title: 'Transmission' },
+	{ id: 'nginx', bit: 256, title: 'Nginx' },
+	{ id: 'upnp', bit: 512, title: 'UPnP / PCP / NAT-PMP' }
+];
 
 function verifyFields(focused, quiet) {
 /* ICMP */
@@ -170,6 +182,21 @@ function save() {
 		fom._service.value = '*';
 /* EMF-END */
 	fom.force_igmpv2.value = fom._f_force_igmpv2.checked ? 1 : 0;
+	for (var bridgeId = 1; bridgeId <= MAX_BRIDGE_ID; ++bridgeId) {
+		var serviceKey = 'lan'+bridgeId+'_fw_vlan_services';
+		if (nvram['lan'+bridgeId+'_ifname'] != 'br'+bridgeId) {
+			fom[serviceKey].value = nvram[serviceKey] || 0;
+			continue;
+		}
+
+		var services = 0;
+		for (var service = 0; service < vlanServiceOptions.length; ++service) {
+			var option = vlanServiceOptions[service];
+			if (fom['_f_fw_vlan'+bridgeId+'_'+option.id].checked)
+				services |= option.bit;
+		}
+		fom[serviceKey].value = services;
+	}
 	fom.wan_dhcp_pass.value = fom._f_wan_dhcp_pass.checked ? 1 : 0;
 	fom.fw_blackhole.value = fom._f_fw_blackhole.checked ? 1 : 0;
 	fom.tcp_clamp_disable.value = fom._f_tcp_clamp_disable.checked ? 0 : 1;
@@ -264,13 +291,17 @@ for (var i = 0; i <= MAX_BRIDGE_ID; ++i) {
 <input type="hidden" name="wan_dhcp_pass">
 <input type="hidden" name="fw_blackhole">
 <input type="hidden" name="tcp_clamp_disable">
+<script>
+for (var bridgeId = 1; bridgeId <= MAX_BRIDGE_ID; ++bridgeId)
+	W('<input type="hidden" name="lan'+bridgeId+'_fw_vlan_services">');
+</script>
 
 <!-- / / / -->
 
 <div class="section-title">Firewall</div>
 <div class="section">
 	<script>
-		createFieldTable('', [
+		var firewallFields = [
 			{ title: 'WAN interfaces respond to Ping and Traceroute', name: 'f_icmp', type: 'checkbox', value: nvram.block_wan == '0' },
 			{ title: 'Limit communication to', indent: 2, multi: [
 				{ name: 'f_icmp_limit', type: 'checkbox', value: nvram.block_wan_limit != '0' },
@@ -285,7 +316,29 @@ for (var i = 0; i <= MAX_BRIDGE_ID; ++i) {
 			{ title: 'TCP MSS Clamping', name: 'f_tcp_clamp_disable', type: 'checkbox', value: nvram.tcp_clamp_disable != '1' },
 			null,
 			{ title: 'Bridge Gateway Isolation', name: 'fw_strict_input', type: 'select', options: [[0,'Disabled'],[1,'Enabled']], value: nvram.fw_strict_input, suffix: ' &nbsp;<small>Blocks devices from accessing gateway IPs on other bridges<\/small>' }
-		]);
+		];
+
+		for (var bridgeId = 1; bridgeId <= MAX_BRIDGE_ID; ++bridgeId) {
+			if (nvram['lan'+bridgeId+'_ifname'] != 'br'+bridgeId)
+				continue;
+
+			var serviceKey = 'lan'+bridgeId+'_fw_vlan_services';
+			var services = parseInt(nvram[serviceKey] || 0, 10) || 0;
+			firewallFields.push({ title: 'LAN'+bridgeId+' (br'+bridgeId+') services to block', suffix: ' &nbsp;<small>Only applies when Bridge Gateway Isolation is enabled and Admin Access is disabled for this VLAN; DNS and DHCP are excluded<\/small>' });
+			for (var service = 0; service < vlanServiceOptions.length; ++service) {
+				var option = vlanServiceOptions[service];
+				firewallFields.push({
+					title: 'Block '+option.title,
+					indent: 2,
+					name: 'f_fw_vlan'+bridgeId+'_'+option.id,
+					type: 'checkbox',
+					value: (services & option.bit) != 0,
+					suffix: option.id == 'upnp' ? ' &nbsp;<small>If upnp_port is 0, miniupnpd uses an automatic HTTP control port that cannot be matched by this filter<\/small>' : undefined
+				});
+			}
+		}
+
+		createFieldTable('', firewallFields);
 	</script>
 </div>
 

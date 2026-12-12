@@ -354,6 +354,7 @@ const aspapi_t aspapi[] = {
 /* #endif TOMATO64 */ \
 	{ "lan" #i "_ipaddr",		V_LENGTH(0, 15)			}, \
 	{ "lan" #i "_netmask",		V_LENGTH(0, 15)			}, \
+	{ "lan" #i "_fw_vlan_services",	V_RANGE(0, 1023)		}, /* service block bitmask */ \
 	{ "lan" #i "_proto",		V_LENGTH(0, 6)			}, \
 	{ "lan" #i "_stp",		V_LENGTH(0, 1)			}, \
 	{ "dhcpd" #i "_startip",	V_LENGTH(0, 15) 		}, \
