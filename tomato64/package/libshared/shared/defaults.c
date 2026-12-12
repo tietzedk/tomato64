@@ -324,6 +324,7 @@ struct nvram_tuple bsd_defaults[] = {
 #define BRIDGE_BLOCK_CORE(i) \
 	{ "lan" #i "_ipaddr",		""				}, \
 	{ "lan" #i "_netmask",		""				}, \
+	{ "lan" #i "_fw_vlan_services",	"2"				}, /* preserve the existing OpenVPN VLAN block */ \
 	{ "lan" #i "_stp",		"0"				}, \
 /* #ifdef TOMATO64 */ \
 	{ "lan" #i "_ifnames_vlan",	""				}, \
