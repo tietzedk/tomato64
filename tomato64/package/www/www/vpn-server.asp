@@ -24,12 +24,18 @@
 //	<% nvram("vpns_eas,vpns_dns,vpns_poll,vpns_if,vpns_proto,vpns_port,vpns_firewall,vpns_sn,vpns_nm,vpns_local,vpns_remote,vpns_dhcp,vpns_r1,vpns_r2,vpns_crypt,vpns_digest,vpns_cipher,vpns_ncp_ciphers,vpns_reneg,vpns_hmac,vpns_plan,vpns_ccd,vpns_c2c,vpns_ccd_excl,vpns_ccd_val,vpns_pdns,vpns_rgw,vpns_userpass,vpns_nocert,vpns_users_val,vpns_custom,vpns_static,vpns_ca,vpns_ca_key,vpns_crt,vpns_crl,vpns_key,vpns_dh,vpns_br,vpns_ecdh,lan_ifname"); %>
 /* TOMATO64-REMOVE-END */
 /* TOMATO64-BEGIN */
-//	<% nvram("vpns_eas,vpns_dns,vpns_poll,vpns_if,vpns_proto,vpns_port,vpns_firewall,vpns_sn,vpns_nm,vpns_local,vpns_remote,vpns_dhcp,vpns_r1,vpns_r2,vpns_crypt,vpns_digest,vpns_cipher,vpns_ncp_ciphers,vpns_reneg,vpns_hmac,vpns_plan,vpns_ccd,vpns_c2c,vpns_ccd_excl,vpns_ccd_val,vpns_pdns,vpns_rgw,vpns_userpass,vpns_nocert,vpns_users_val,vpns_custom,vpns_static,vpns_ca,vpns_ca_key,vpns_crt,vpns_crl,vpns_key,vpns_dh,vpns_br,vpns_ecdh,vpns_dco,lan_ifname"); %>
+//	<% nvram("vpns_eas,vpns_dns,vpns_poll,vpns_if,vpns_proto,vpns_port,vpns_firewall,vpns_sn,vpns_nm,vpns_local,vpns_remote,vpns_dhcp,vpns_r1,vpns_r2,vpns_crypt,vpns_digest,vpns_cipher,vpns_ncp_ciphers,vpns_reneg,vpns_hmac,vpns_plan,vpns_ccd,vpns_c2c,vpns_ccd_excl,vpns_ccd_val,vpns_pdns,vpns_rgw,vpns_userpass,vpns_nocert,vpns_users_val,vpns_custom,vpns_static,vpns_ca,vpns_ca_key,vpns_crt,vpns_crl,vpns_key,vpns_dh,vpns_br,vpns_ecdh,vpns_dco,lan_ifname,vpns1_geo_zone,vpns2_geo_zone,vpns3_geo_zone,vpns4_geo_zone,vpns5_geo_zone,vpns6_geo_zone,geo_zone1_name,geo_zone1_countries,geo_zone2_name,geo_zone2_countries,geo_zone3_name,geo_zone3_countries,geo_zone4_name,geo_zone4_countries,geo_zone5_name,geo_zone5_countries,geo_zone6_name,geo_zone6_countries,geo_zone7_name,geo_zone7_countries,geo_zone8_name,geo_zone8_countries"); %>
 /* TOMATO64-END */
 
 var changed = 0, i;
 var unitCount = OVPN_SERVER_COUNT;
 var serviceType = 'vpnserver';
+var geoZoneOptions = [[0, 'None']];
+for (i = 1; i <= 8; ++i) {
+	var geoName = nvram['geo_zone'+i+'_name'] || '';
+	var geoCountries = nvram['geo_zone'+i+'_countries'] || '';
+	geoZoneOptions.push([i, (geoName ? escapeHTML(geoName) : 'Zone '+i)+(geoCountries ? ' ('+escapeHTML(geoCountries)+')' : ' (not configured)')]);
+}
 for (i = 1; i <= unitCount; i++) serviceLastUp.push('0');
 
 function CCDGrid() {return this;}
@@ -994,6 +1000,7 @@ function init() {
 				{ title: 'Protocol', name: t+'_proto', type: 'select', options: [['udp','UDP (IPv4 + IPv6)'],['tcp-server','TCP (IPv4 + IPv6)'],['udp4','UDP (IPv4 only)'],['tcp4-server','TCP (IPv4 only)'],['udp6','UDP (IPv6 only)'],['tcp6-server','TCP (IPv6 only)']], value: nvram[t+'_proto'] },
 				{ title: 'Port', name: t+'_port', type: 'text', maxlen: 5, size: 10, value: nvram[t+'_port'] },
 				{ title: 'Firewall', name: t+'_firewall', type: 'select', options: [['auto','Automatic'],['external','External Only'],['custom','Custom']], value: nvram[t+'_firewall'] },
+				{ title: 'Incoming Geo Zone', name: t+'_geo_zone', type: 'select', options: geoZoneOptions, value: nvram[t+'_geo_zone'] || 0 },
 				{ title: 'Authorization Mode', name: t+'_crypt', type: 'select', options: [['tls','TLS'],['secret','Static Key'],['custom','Custom']], value: nvram[t+'_crypt'],
 					suffix: ' <small id="'+t+'_custom_crypto_text">must be configured manually<\/small>' },
 				{ title: 'TLS control channel security <small>(tls-auth/tls-crypt)<\/small>', name: t+'_hmac', type: 'select', options: [[-1,'Disabled'],[2,'Bi-directional Auth'],[0,'Incoming Auth (0)'],[1,'Outgoing Auth (1)'],[3,'Encrypt Channel']

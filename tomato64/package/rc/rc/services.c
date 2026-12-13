@@ -1452,6 +1452,9 @@ void start_cron(void)
 	else
 		eval("crond", "-l", "9");
 
+	eval("cru", "d", "netzones");
+	eval("cru", "a", "netzones", "0 */6 * * * /usr/sbin/netzones.sh update");
+
 	if (!nvram_contains_word("debug_norestart", "crond"))
 		pid_crond = -2;
 }
@@ -2105,6 +2108,10 @@ int ntpd_synced_main(int argc, char *argv[])
 
 	if (became_ready) {
 		logmsg(LOG_INFO, "initial clock synchronized");
+
+#ifdef TOMATO64
+		xstart("/usr/sbin/netzones.sh", "update");
+#endif
 
 		/* serialize against dhcp6c_state_main(), which restarts the same services */
 		fd = file_lock("ntpd_dhcp6c_restart");

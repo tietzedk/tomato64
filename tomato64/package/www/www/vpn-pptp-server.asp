@@ -24,11 +24,17 @@
 
 <script>
 
-//	<% nvram("lan_ipaddr,lan_netmask,pptpd_enable,pptpd_remoteip,pptpd_chap,pptpd_forcemppe,pptpd_broadcast,pptpd_users,pptpd_dns1,pptpd_dns2,pptpd_wins1,pptpd_wins2,pptpd_mtu,pptpd_mru,pptpd_custom");%>
+//	<% nvram("lan_ipaddr,lan_netmask,pptpd_enable,pptpd_remoteip,pptpd_chap,pptpd_forcemppe,pptpd_broadcast,pptpd_users,pptpd_dns1,pptpd_dns2,pptpd_wins1,pptpd_wins2,pptpd_mtu,pptpd_mru,pptpd_custom,pptpd_geo_zone,geo_zone1_name,geo_zone1_countries,geo_zone2_name,geo_zone2_countries,geo_zone3_name,geo_zone3_countries,geo_zone4_name,geo_zone4_countries,geo_zone5_name,geo_zone5_countries,geo_zone6_name,geo_zone6_countries,geo_zone7_name,geo_zone7_countries,geo_zone8_name,geo_zone8_countries");%>
 
 var cprefix = 'vpn_pptpd';
 var changed = 0;
 var serviceType = 'pptpd';
+var geoZoneOptions = [[0, 'None']];
+for (var geoZone = 1; geoZone <= 8; ++geoZone) {
+	var geoName = nvram['geo_zone'+geoZone+'_name'] || '';
+	var geoCountries = nvram['geo_zone'+geoZone+'_countries'] || '';
+	geoZoneOptions.push([geoZone, (geoName ? escapeHTML(geoName) : 'Zone '+geoZone)+(geoCountries ? ' ('+escapeHTML(geoCountries)+')' : ' (not configured)')]);
+}
 
 if (nvram.pptpd_remoteip == '')
 	nvram.pptpd_remoteip = '172.19.0.1-6';
@@ -291,6 +297,7 @@ function init() {
 	<script>
 		createFieldTable('', [
 			{ title: 'Enable on Start', name: 'f_pptpd_enable', type: 'checkbox', value: nvram.pptpd_enable == '1' },
+			{ title: 'Incoming Geo Zone', name: 'pptpd_geo_zone', type: 'select', options: geoZoneOptions, value: nvram.pptpd_geo_zone || 0 },
 			{ title: 'Local IP Address/Netmask', text: (nvram.lan_ipaddr+' / '+nvram.lan_netmask) },
 			{ title: 'Remote IP Address Range', multi: [
 				{ name: 'f_pptpd_startip', type: 'text', maxlen: 15, size: 17, value: nvram.dhcpd_startip, suffix: '&nbsp;-&nbsp;' },

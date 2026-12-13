@@ -19,11 +19,17 @@
 
 <script>
 
-//	<% nvram("ftp_enable,ftp_super,ftp_anonymous,ftp_dirlist,ftp_port,ftp_max,ftp_ipmax,ftp_staytimeout,ftp_rate,ftp_anonrate,ftp_anonroot,ftp_pubroot,ftp_pvtroot,ftp_custom,ftp_users,ftp_sip,ftp_limit,ftp_tls,log_ftp"); %>
+//	<% nvram("ftp_enable,ftp_super,ftp_anonymous,ftp_dirlist,ftp_port,ftp_geo_zone,ftp_max,ftp_ipmax,ftp_staytimeout,ftp_rate,ftp_anonrate,ftp_anonroot,ftp_pubroot,ftp_pvtroot,ftp_custom,ftp_users,ftp_sip,ftp_limit,ftp_tls,log_ftp,geo_zone1_name,geo_zone1_countries,geo_zone2_name,geo_zone2_countries,geo_zone3_name,geo_zone3_countries,geo_zone4_name,geo_zone4_countries,geo_zone5_name,geo_zone5_countries,geo_zone6_name,geo_zone6_countries,geo_zone7_name,geo_zone7_countries,geo_zone8_name,geo_zone8_countries"); %>
 
 var changed = 0;
 var serviceType = 'ftpd';
 var xob = null;
+var geoZoneOptions = [[0, 'None']];
+for (var geoZone = 1; geoZone <= 8; ++geoZone) {
+	var geoName = nvram['geo_zone'+geoZone+'_name'] || '';
+	var geoCountries = nvram['geo_zone'+geoZone+'_countries'] || '';
+	geoZoneOptions.push([geoZone, (geoName ? escapeHTML(geoName) : 'Zone '+geoZone)+(geoCountries ? ' ('+escapeHTML(geoCountries)+')' : ' (not configured)')]);
+}
 
 ftplimit = nvram.ftp_limit.split(',');
 if (ftplimit.length != 3) ftplimit = [0,3,60];
@@ -152,6 +158,7 @@ function verifyFields(focused, quiet) {
 	b = E('_f_limit').checked;
 
 	elem.display(PR('_f_ftp_sip'), (a == 1));
+	elem.display(PR('_ftp_geo_zone'), (a == 1));
 	elem.display(PR('_f_limit_hit'), PR('_f_limit_sec'), (a == 1 && b));
 
 	E('_f_limit').disabled = (a != 1);
@@ -329,6 +336,7 @@ function init() {
 /* HTTPS-END */
 			{ title: 'FTP Port', indent: 2, name: 'ftp_port', type: 'text', maxlen: 5, size: 7, value: fixPort(nvram.ftp_port, 21) },
 			{ title: 'Allowed Remote<br>Address(es)', indent: 2, name: 'f_ftp_sip', type: 'text', maxlen: 512, size: 64, value: nvram.ftp_sip, suffix: '<br><small>optional; ex: "1.1.1.1", "1.1.1.0/24", "1.1.1.1-2.2.2.2" or "me.example.com"<\/small>' },
+			{ title: 'Incoming Geo Zone', indent: 2, name: 'ftp_geo_zone', type: 'select', options: geoZoneOptions, value: nvram.ftp_geo_zone || 0 },
 			{ title: 'Anonymous Users Access', name: 'ftp_anonymous', type: 'select', options: [['0', 'Disabled'],['1', 'Read/Write'],['2', 'Read Only'],['3', 'Write Only']], value: nvram.ftp_anonymous },
 			{ title: 'Allow Admin Login*', name: 'f_ftp_super', type: 'checkbox', suffix: ' <small>allows users to connect with admin account<\/small>', value: nvram.ftp_super == 1 },
 			{ title: 'Log FTP requests and responses', name: 'f_log_ftp', type: 'checkbox', value: nvram.log_ftp == 1 }

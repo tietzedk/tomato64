@@ -415,6 +415,8 @@ static void build_nginx_firewall(void)
 	fprintf(p, "#!/bin/sh\n"
 	           "iptables -A INPUT -p tcp --dport %s -j %s\n",
 	           nvram_safe_get("nginx_port"), chain_in_accept);
+	write_wan_geozone_rules(p, nvram_get_int("nginx_geo_zone"), "tcp",
+	                        nvram_safe_get("nginx_port"), 0, 1, 0);
 
 	fclose(p);
 	chmod(nginx_fw_script, 0744);

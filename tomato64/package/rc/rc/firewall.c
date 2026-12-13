@@ -29,6 +29,7 @@
 
 #include "rc.h"
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <arpa/inet.h>
 #include <sys/file.h>
@@ -50,6 +51,12 @@ char wan6face[IFNAMSIZ + 1];
 char dmz_ifname[IFNAMSIZ + 1];
 #endif
 static int can_enable_fastnat;
+static int geozones4_ready;
+#ifdef TCONFIG_IPV6
+static int geozones6_ready;
+#endif
+static int geozones_loaded;
+static int wanfaces_initialized;
 
 #ifdef DEBUG_IPTFILE
 static int debug_only = 0;
@@ -71,6 +78,123 @@ const int allowed_icmpv6[] = { 1, 2, 3, 4, 128, 129 };
 #endif
 
 static const char *fastnat_run_dir = "/var/run/fastnat";
+
+static void ensure_wanfaces(void)
+{
+	char prefix[32];
+	unsigned int mwan;
+
+	if (wanfaces_initialized)
+		return;
+
+	mwan_count = mwan_active_num();
+	memset(wanfaces, 0, sizeof(wanfaces));
+	for (mwan = 1; mwan <= mwan_count; ++mwan) {
+		get_wan_prefix(mwan, prefix, sizeof(prefix));
+		memcpy(&wanfaces[mwan - 1], get_wanfaces(prefix), sizeof(wanfaces[mwan - 1]));
+	}
+#ifdef TCONFIG_IPV6
+	ipv6_enabled = ipv6_enabled();
+	strlcpy(wan6face, get_wan6face(), sizeof(wan6face));
+#endif
+	wanfaces_initialized = 1;
+}
+
+static void load_geozones(void)
+{
+	int geozones_load_ok;
+
+	if (geozones_loaded)
+		return;
+
+	geozones_load_ok = (eval("/usr/sbin/netzones.sh", "load") == 0);
+	geozones4_ready = geozones_load_ok;
+#ifdef TCONFIG_IPV6
+	geozones6_ready = geozones_load_ok &&
+	                  (eval("/usr/sbin/netzones.sh", "ready6") == 0);
+#endif
+	xstart("/usr/sbin/netzones.sh", "update");
+	if (!geozones4_ready)
+		syslog(LOG_WARNING, "firewall: IPv4 geoblocking sets unavailable; geoblocked traffic will remain blocked");
+#ifdef TCONFIG_IPV6
+	if (ipv6_enabled && !geozones6_ready)
+		syslog(LOG_WARNING, "firewall: IPv6 geoblocking sets unavailable; geoblocked traffic will remain blocked");
+#endif
+	geozones_loaded = 1;
+}
+
+static int valid_ifname(const char *ifname)
+{
+	const unsigned char *p = (const unsigned char *)ifname;
+
+	if (!p || !*p)
+		return 0;
+	for (; *p; ++p) {
+		if (!isalnum(*p) && (*p != '_') && (*p != '-') && (*p != '.') && (*p != ':') && (*p != '@'))
+			return 0;
+	}
+	return 1;
+}
+
+static int valid_port(const char *port)
+{
+	char *end;
+	long value;
+
+	if (!port || !*port)
+		return 0;
+	value = strtol(port, &end, 10);
+	return (*end == '\0') && (value >= 1) && (value <= 65535);
+}
+
+static void write_geozone_raw_rule(FILE *fp, const char *command, const char *iptables,
+                                   const char *ifname, int zone, const char *protocol,
+                                   const char *port, int ready, const char *set_suffix)
+{
+	if (!valid_ifname(ifname))
+		return;
+
+	fprintf(fp, "%s%s -t raw -I PREROUTING -i %s -p %s", command, iptables, ifname, protocol);
+	if (port)
+		fprintf(fp, " --dport %s", port);
+	if (ready)
+		fprintf(fp, " -m set ! --match-set geo%d%s src", zone, set_suffix);
+	fprintf(fp, " -j DROP\n");
+}
+
+void write_wan_geozone_rules(FILE *fp, int zone, const char *protocol, const char *port,
+                             int use_run, int ipv4, int ipv6)
+{
+	unsigned int mwan, i;
+	const char *command = use_run ? "run " : "";
+
+	if (!fp || zone <= 0 || !protocol)
+		return;
+	if ((strcmp(protocol, "tcp") != 0) && (strcmp(protocol, "udp") != 0) &&
+	    (strcmp(protocol, "47") != 0))
+		return;
+	if (strcmp(protocol, "47") != 0 && !valid_port(port))
+		return;
+
+	ensure_wanfaces();
+	load_geozones();
+
+	if (ipv4) {
+		for (mwan = 1; mwan <= mwan_count; ++mwan) {
+			for (i = 0; i < (unsigned int)wanfaces[mwan - 1].count; ++i) {
+				write_geozone_raw_rule(fp, command, "iptables", wanfaces[mwan - 1].iface[i].name,
+				                       zone, protocol, (strcmp(protocol, "47") == 0) ? NULL : port,
+				                       geozones4_ready && zone <= 8, "v4");
+			}
+		}
+	}
+
+#ifdef TCONFIG_IPV6
+	if (ipv6 && ipv6_enabled && *wan6face && (strcmp(protocol, "47") != 0))
+		write_geozone_raw_rule(fp, command, "ip6tables", wan6face, zone, protocol, port,
+		                       geozones6_ready && zone <= 8, "v6");
+#endif
+}
 
 
 static int is_anywanup(void)
@@ -955,11 +1079,95 @@ static void ipt_webmon(void)
 }
 
 #ifdef TOMATO64
+static void write_admin_geozone_raw_rules(int zone, const char *port)
+{
+	unsigned int mwan, i;
+
+	if (zone <= 0 || !valid_port(port))
+		return;
+
+	ensure_wanfaces();
+	for (mwan = 1; mwan <= mwan_count; ++mwan) {
+		for (i = 0; i < (unsigned int)wanfaces[mwan - 1].count; ++i) {
+			const char *iface = wanfaces[mwan - 1].iface[i].name;
+
+			if (!valid_ifname(iface))
+				continue;
+
+			ipt_write("-A PREROUTING -i %s -p tcp --dport %s", iface, port);
+			if (geozones4_ready && zone <= 8)
+				ipt_write(" -m set ! --match-set geo%dv4 src", zone);
+			ipt_write(" -j DROP\n");
+		}
+	}
+
+#ifdef TCONFIG_IPV6
+	if (ipv6_enabled && valid_ifname(wan6face)) {
+		ip6t_write("-A PREROUTING -i %s -p tcp --dport %s", wan6face, port);
+		if (geozones6_ready && zone <= 8)
+			ip6t_write(" -m set ! --match-set geo%dv6 src", zone);
+		ip6t_write(" -j DROP\n");
+	}
+#endif
+}
+
+static void write_global_geozone_block_rules(void)
+{
+	unsigned int zone, mwan, i;
+	char zone_name[4];
+
+	if (nvram_is_empty("geo_block_zones"))
+		return;
+
+	for (zone = 1; zone <= 8; ++zone) {
+		snprintf(zone_name, sizeof(zone_name), "%u", zone);
+		if (!nvram_contains_word("geo_block_zones", zone_name))
+			continue;
+
+		if (geozones4_ready) {
+			for (mwan = 1; mwan <= mwan_count; ++mwan) {
+				for (i = 0; i < (unsigned int)wanfaces[mwan - 1].count; ++i) {
+					const char *iface = wanfaces[mwan - 1].iface[i].name;
+
+					if (valid_ifname(iface))
+						ipt_write("-A PREROUTING -i %s -m set --match-set geo%uv4 src -j DROP\n",
+						          iface, zone);
+				}
+			}
+		}
+
+#ifdef TCONFIG_IPV6
+		if (ipv6_enabled && geozones6_ready && valid_ifname(wan6face))
+			ip6t_write("-A PREROUTING -i %s -m set --match-set geo%uv6 src -j DROP\n",
+			           wan6face, zone);
+#endif
+	}
+}
+
 static void raw_table(void)
 {
+	load_geozones();
+	ensure_wanfaces();
+
 	ipt_write("*raw\n"
 	          ":PREROUTING ACCEPT [0:0]\n"
 	          ":OUTPUT ACCEPT [0:0]\n");
+
+#ifdef TCONFIG_IPV6
+	if (ipv6_enabled)
+		ip6t_write("*raw\n"
+		           ":PREROUTING ACCEPT [0:0]\n"
+		           ":OUTPUT ACCEPT [0:0]\n");
+#endif
+
+	write_global_geozone_block_rules();
+
+	if (remotemanage)
+		write_admin_geozone_raw_rules(nvram_get_int("http_wanport_geo_zone"),
+		                              nvram_safe_get("http_wanport"));
+	if (nvram_get_int("sshd_remote"))
+		write_admin_geozone_raw_rules(nvram_get_int("sshd_rport_geo_zone"),
+		                              nvram_safe_get("sshd_rport"));
 
 	if (!nvram_match("nf_ftp", "0"))
 		ipt_write("-A PREROUTING -p tcp -m tcp --dport 21 -j CT --helper ftp\n");
@@ -977,6 +1185,10 @@ static void raw_table(void)
 		ipt_write("-A PREROUTING -p tcp -m tcp --dport 554 -j CT --helper rtsp\n");
 
 	ipt_write("COMMIT\n");
+#ifdef TCONFIG_IPV6
+	if (ipv6_enabled)
+		ip6t_write("COMMIT\n");
+#endif
 }
 #endif /* TOMATO64 */
 
@@ -1226,7 +1438,7 @@ static void nat_table(void)
 			} while (*p);
 		}
 #endif /* TCONFIG_DMZ */
-		ipt_forward(IPT_TABLE_NAT);
+		ipt_forward(IPT_TABLE_NAT, 0);
 		ipt_triggered(IPT_TABLE_NAT);
 	}
 
@@ -1964,6 +2176,8 @@ static void filter_forward(void)
 
 	ipt_webmon();
 
+	load_geozones();
+
 	ip46t_write(ipv6_enabled,
 	            ":wanin - [0:0]\n"
 	            ":wanout - [0:0]\n"
@@ -2132,10 +2346,10 @@ static void filter_forward(void)
 			ipt_write("-A wanin -p udp -d 224.0.0.0/4 -j %s\n", chain_in_accept);
 
 		ipt_triggered(IPT_TABLE_FILTER);
-		ipt_forward(IPT_TABLE_FILTER);
+		ipt_forward(IPT_TABLE_FILTER, geozones4_ready);
 #ifdef TCONFIG_IPV6
 		if (ipv6_enabled)
-			ip6t_forward();
+			ip6t_forward(geozones6_ready);
 #endif
 #ifdef TCONFIG_DMZ
 		if (dmz_dst(dst, sizeof(dst))) {
@@ -2391,6 +2605,12 @@ int start_firewall(void)
 	simple_lock("firewall");
 	simple_lock("restrictions");
 
+	geozones_loaded = 0;
+	geozones4_ready = 0;
+#ifdef TCONFIG_IPV6
+	geozones6_ready = 0;
+#endif
+
 	mwan_count = mwan_active_num();
 	memset(wanup, 0, sizeof(wanup));
 	memset(wanfaces, 0, sizeof(wanfaces));
@@ -2530,6 +2750,7 @@ int start_firewall(void)
 #ifdef TCONFIG_IPV6
 	strlcpy(wan6face, get_wan6face(), sizeof(wan6face));
 #endif
+	wanfaces_initialized = 1;
 
 	can_enable_fastnat = 1;
 

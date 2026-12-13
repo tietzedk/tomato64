@@ -486,6 +486,7 @@ const aspapi_t aspapi[] = {
 	{ "vpns" #i "_proto",		V_TEXT(3, 11)			},	/* udp, tcp-server, udp4, tcp4-server, udp6, tcp6-server */ \
 	{ "vpns" #i "_port",		V_PORT				}, \
 	{ "vpns" #i "_firewall",	V_TEXT(0, 8)			},	/* auto, external, custom */ \
+	{ "vpns" #i "_geo_zone",	V_RANGE(0, 8)			}, \
 	{ "vpns" #i "_crypt",		V_TEXT(0, 6)			},	/* tls, secret, custom */ \
 	{ "vpns" #i "_cipher",		V_TEXT(0, 16)			}, \
 	{ "vpns" #i "_ncp_ciphers",	V_TEXT(0, 128)			}, \
@@ -578,6 +579,7 @@ const aspapi_t aspapi[] = {
 	{ "wg" #i "_key",		V_TEXT(0, 44)			}, \
 	{ "wg" #i "_endpoint",		V_NONE				}, \
 	{ "wg" #i "_port",		V_NONE				}, \
+	{ "wg" #i "_geo_zone",		V_RANGE(0, 8)			}, \
 	{ "wg" #i "_ip",		V_TEXT(0, 32)			}, \
 	{ "wg" #i "_fwmark",		V_TEXT(0, 8)			}, \
 	{ "wg" #i "_mtu",		V_RANGE(0, 1500)		}, \
@@ -1286,6 +1288,24 @@ static const nvset_t nvset_list[] = {
 
 /* forward-basic */
 	{ "portforward",		V_LENGTH(0, 4096)		},
+	{ "geo_block_zones",		V_LENGTH(0, 15)			},
+	{ "geo_zone_refresh_hours",	V_RANGE(6, 720)			},
+	{ "geo_zone1_name",		V_LENGTH(0, 24)			},
+	{ "geo_zone1_countries",	V_LENGTH(0, 96)			},
+	{ "geo_zone2_name",		V_LENGTH(0, 24)			},
+	{ "geo_zone2_countries",	V_LENGTH(0, 96)			},
+	{ "geo_zone3_name",		V_LENGTH(0, 24)			},
+	{ "geo_zone3_countries",	V_LENGTH(0, 96)			},
+	{ "geo_zone4_name",		V_LENGTH(0, 24)			},
+	{ "geo_zone4_countries",	V_LENGTH(0, 96)			},
+	{ "geo_zone5_name",		V_LENGTH(0, 24)			},
+	{ "geo_zone5_countries",	V_LENGTH(0, 96)			},
+	{ "geo_zone6_name",		V_LENGTH(0, 24)			},
+	{ "geo_zone6_countries",	V_LENGTH(0, 96)			},
+	{ "geo_zone7_name",		V_LENGTH(0, 24)			},
+	{ "geo_zone7_countries",	V_LENGTH(0, 96)			},
+	{ "geo_zone8_name",		V_LENGTH(0, 24)			},
+	{ "geo_zone8_countries",	V_LENGTH(0, 96)			},
 
 #ifdef TCONFIG_IPV6
 /* forward-basic-ipv6 */
@@ -1334,6 +1354,7 @@ static const nvset_t nvset_list[] = {
 #endif
 	{ "web_mx",			V_LENGTH(0, 128)		},
 	{ "http_wanport",		V_PORT				},
+	{ "http_wanport_geo_zone",	V_RANGE(0, 8)			},
 	{ "telnetd_eas",		V_01				},
 	{ "telnetd_port",		V_PORT				},
 	{ "sshd_eas",			V_01				},
@@ -1343,6 +1364,7 @@ static const nvset_t nvset_list[] = {
 	{ "sshd_motd",			V_01				},
 	{ "sshd_forwarding",		V_01				},
 	{ "sshd_rport", 		V_PORT				},
+	{ "sshd_rport_geo_zone",	V_RANGE(0, 8)			},
 	{ "sshd_authkeys",		V_TEXT(0, 4096)			},
 	{ "rmgt_sip",			V_LENGTH(0, 512)		},
 	{ "ne_shlimit",			V_TEXT(1, 50)			},
@@ -1539,6 +1561,7 @@ static const nvset_t nvset_list[] = {
 	{ "ftp_anonymous",		V_RANGE(0, 3)			},
 	{ "ftp_dirlist",		V_RANGE(0, 2)			},
 	{ "ftp_port",			V_PORT				},
+	{ "ftp_geo_zone",		V_RANGE(0, 8)			},
 	{ "ftp_max",			V_RANGE(0, 12)			},
 	{ "ftp_ipmax",			V_RANGE(0, 12)			},
 	{ "ftp_staytimeout",		V_RANGE(0, 65535)		},
@@ -1748,6 +1771,7 @@ static const nvset_t nvset_list[] = {
 	{ "nginx_fqdn",			V_LENGTH(0, 255)		},	/* server name */
 	{ "nginx_upload",		V_LENGTH(1, 1000)		},	/* upload file size limit */
 	{ "nginx_remote",		V_01				},
+	{ "nginx_geo_zone",		V_RANGE(0, 8)			},
 	{ "nginx_priority",		V_LENGTH(0, 255)		},	/* server priority */
 	{ "nginx_custom",		V_TEXT(0, 4096)			},	/* user window to add parameters to nginx.conf */
 	{ "nginx_httpcustom",		V_TEXT(0, 4096)			},	/* user window to add parameters to nginx.conf */
@@ -1802,6 +1826,7 @@ static const nvset_t nvset_list[] = {
 #ifdef TCONFIG_PPTPD
 /* pptp-server */
 	{ "pptpd_enable",		V_01				},
+	{ "pptpd_geo_zone",		V_RANGE(0, 8)			},
 	{ "pptpd_remoteip",		V_TEXT(0, 24)			},
 	{ "pptpd_forcemppe",		V_01				},
 	{ "pptpd_users",		V_TEXT(0, 67*16)		},
@@ -1817,6 +1842,7 @@ static const nvset_t nvset_list[] = {
 
 #ifdef TCONFIG_TINC
 	{"tinc_enable",			V_RANGE(0, 1)			},
+	{"tinc_geo_zone",		V_RANGE(0, 8)			},
 	{"tinc_name",			V_LENGTH(0, 30)			},
 	{"tinc_devicetype",		V_TEXT(3, 3)			},	/* tun, tap */
 	{"tinc_mode",			V_TEXT(3, 6)			},	/* switch, hub */

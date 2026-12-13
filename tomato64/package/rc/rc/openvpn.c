@@ -756,6 +756,7 @@ void start_ovpn_server(int unit)
 	char buffer[BUF_SIZE];
 	char buffer2[BUF_SIZE_32];
 	int mwan_num, taskset_ret = 0;
+	int custom_firewall, geo_zone, geo_ipv4, geo_ipv6;
 	long int nvl;
 #ifndef TCONFIG_OPTIMIZE_SIZE_MORE
 	FILE *ccd;
@@ -1240,7 +1241,17 @@ void start_ovpn_server(int unit)
 
 	/* Handle firewall rules if appropriate */
 	snprintf(buffer, BUF_SIZE, "vpns%d_firewall", unit);
-	if (!nvram_contains_word(buffer, "custom")) {
+	custom_firewall = nvram_contains_word(buffer, "custom");
+	geo_zone = atoi(getNVRAMVar("vpns%d_geo_zone", unit));
+	strlcpy(buffer, getNVRAMVar("vpns%d_proto", unit), sizeof(buffer));
+	if ((!strcmp(buffer, "udp")) || (!strcmp(buffer, "udp4")) || (!strcmp(buffer, "udp6")))
+		snprintf(buffer2, sizeof(buffer2), "udp");
+	else
+		snprintf(buffer2, sizeof(buffer2), "tcp");
+	geo_ipv4 = (strcmp(buffer, "udp6") && strcmp(buffer, "tcp6-server"));
+	geo_ipv6 = (strcmp(buffer, "udp4") && strcmp(buffer, "tcp4-server"));
+
+	if (!custom_firewall) {
 		chains_log_detection();
 
 		/* Create firewall rules */
@@ -1253,15 +1264,13 @@ void start_ovpn_server(int unit)
 		}
 		chmod(buffer, (S_IRUSR | S_IWUSR | S_IXUSR));
 
-		strlcpy(buffer, getNVRAMVar("vpns%d_proto", unit), BUF_SIZE);
-		if ((!strcmp(buffer, "udp")) || (!strcmp(buffer, "udp4")) || (!strcmp(buffer, "udp6")))
-			snprintf(buffer2, BUF_SIZE_32, "udp");
-		else
-			snprintf(buffer2, BUF_SIZE_32, "tcp");
-
 		fprintf(fp, "#!/bin/sh\n");
+		if (geo_zone > 0)
+			write_wan_geozone_rules(fp, geo_zone, buffer2, getNVRAMVar("vpns%d_port", unit),
+			                         0, geo_ipv4, geo_ipv6);
 
 		/* IPv4 port, unless the server is IPv6 only */
+		strlcpy(buffer, getNVRAMVar("vpns%d_proto", unit), BUF_SIZE);
 		if (strcmp(buffer, "udp6") && strcmp(buffer, "tcp6-server")) {
 			fprintf(fp, "iptables -t nat -I PREROUTING -p %s --dport %d -j ACCEPT\n"
 			            "iptables -I INPUT -p %s --dport %d -j %s\n",
@@ -1334,7 +1343,36 @@ void start_ovpn_server(int unit)
 		run_del_firewall_script(buffer, OVPN_DIR_DEL_SCRIPT);
 
 		/* then add firewall rule(s) */
-		eval(buffer);
+		if ((geo_zone > 0) && eval(buffer)) {
+			logmsg(LOG_ERR, "failed to install OpenVPN server%d geoblocking rules", unit);
+			simple_unlock("firewall");
+			stop_ovpn_server(unit);
+			return;
+		}
+		simple_unlock("firewall");
+	}
+	else if (geo_zone > 0) {
+		mkdir(OVPN_FW_DIR, 0700);
+		snprintf(buffer, BUF_SIZE, OVPN_FW_DIR"/server%d-fw.sh", unit);
+		if (!(fp = fopen(buffer, "w"))) {
+			logmsg(LOG_ERR, "failed to create %s: (%s)", buffer, strerror(errno));
+			stop_ovpn_server(unit);
+			return;
+		}
+		fprintf(fp, "#!/bin/sh\n");
+		write_wan_geozone_rules(fp, geo_zone, buffer2, getNVRAMVar("vpns%d_port", unit),
+		                        0, geo_ipv4, geo_ipv6);
+		fclose(fp);
+		chmod(buffer, (S_IRUSR | S_IWUSR | S_IXUSR));
+
+		simple_lock("firewall");
+		run_del_firewall_script(buffer, OVPN_DIR_DEL_SCRIPT);
+		if (eval(buffer)) {
+			logmsg(LOG_ERR, "failed to install OpenVPN server%d geoblocking rules", unit);
+			simple_unlock("firewall");
+			stop_ovpn_server(unit);
+			return;
+		}
 		simple_unlock("firewall");
 	}
 

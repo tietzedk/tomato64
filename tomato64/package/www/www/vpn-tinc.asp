@@ -23,7 +23,7 @@
 
 <script>
 
-//	<% nvram("tinc_enable,tinc_name,tinc_devicetype,tinc_mode,tinc_vpn_netmask,tinc_private_rsa,tinc_private_ed25519,tinc_custom,tinc_hosts,tinc_firewall,tinc_manual_firewall,tinc_manual_tinc_up,tinc_poll,tinc_tinc_up,tinc_tinc_down,tinc_host_up,tinc_host_down,tinc_subnet_up,tinc_subnet_down"); %>
+//	<% nvram("tinc_enable,tinc_name,tinc_devicetype,tinc_mode,tinc_vpn_netmask,tinc_private_rsa,tinc_private_ed25519,tinc_custom,tinc_hosts,tinc_firewall,tinc_manual_firewall,tinc_manual_tinc_up,tinc_poll,tinc_tinc_up,tinc_tinc_down,tinc_host_up,tinc_host_down,tinc_subnet_up,tinc_subnet_down,tinc_geo_zone,geo_zone1_name,geo_zone1_countries,geo_zone2_name,geo_zone2_countries,geo_zone3_name,geo_zone3_countries,geo_zone4_name,geo_zone4_countries,geo_zone5_name,geo_zone5_countries,geo_zone6_name,geo_zone6_countries,geo_zone7_name,geo_zone7_countries,geo_zone8_name,geo_zone8_countries"); %>
 
 var cprefix = 'vpn_tinc';
 var tabs = [['config','Config'],['hosts','Hosts'],['scripts','Scripts'],['keys','Generate Keys'],['status','Status'],['topology','Topology']];
@@ -34,6 +34,12 @@ var changed = 0;
 var topologyRequest = null;
 var topologyInterval = 0;
 var topologyTimer = new TomatoTimer(updateTopology);
+var geoZoneOptions = [[0, 'None']];
+for (var geoZone = 1; geoZone <= 8; ++geoZone) {
+	var geoName = nvram['geo_zone'+geoZone+'_name'] || '';
+	var geoCountries = nvram['geo_zone'+geoZone+'_countries'] || '';
+	geoZoneOptions.push([geoZone, (geoName ? escapeHTML(geoName) : 'Zone '+geoZone)+(geoCountries ? ' ('+escapeHTML(geoCountries)+')' : ' (not configured)')]);
+}
 
 function show() {
 	var d = isup.tincd;
@@ -662,6 +668,7 @@ function init() {
 	W('<div class="section">');
 	createFieldTable('', [
 		{ title: 'Enable on Start', name: 'f_tinc_enable', type: 'checkbox', value: (nvram.tinc_enable == 1) },
+		{ title: 'Incoming Geo Zone', name: 'tinc_geo_zone', type: 'select', options: geoZoneOptions, value: nvram.tinc_geo_zone || 0 },
 		{ title: 'Poll Interval', name: 'tinc_poll', type: 'text', maxlen: 4, size: 5, value: nvram.tinc_poll, suffix: ' <small>minutes; 0 to disable<\/small>' },
 		{ title: 'Interface Type', name: 'tinc_devicetype', type: 'select', options: [['tun','TUN'],['tap','TAP']], value: nvram.tinc_devicetype },
 		{ title: 'Mode', name: 'tinc_mode', type: 'select', options: [['switch','Switch'],['hub','Hub']], value: nvram.tinc_mode },

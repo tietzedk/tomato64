@@ -175,6 +175,10 @@ static void build_pptpd_firewall(void)
 	fprintf(fp, "#!/bin/sh\n"
 	            "iptables -A INPUT -p tcp --dport 1723 -j ACCEPT\n"
 	            "iptables -A INPUT -p 47 -j ACCEPT\n");
+	if (nvram_get_int("pptpd_enable")) {
+		write_wan_geozone_rules(fp, nvram_get_int("pptpd_geo_zone"), "tcp", "1723", 0, 1, 0);
+		write_wan_geozone_rules(fp, nvram_get_int("pptpd_geo_zone"), "47", NULL, 0, 1, 0);
+	}
 #ifdef TCONFIG_BCMARM
 	if (!ctf_disable) /* bypass CTF if enabled */
 		fprintf(fp, "iptables -t mangle -A PREROUTING -p tcp --dport 1723 -j MARK --set-mark 0x01/0x7\n"

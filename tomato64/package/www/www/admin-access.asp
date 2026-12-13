@@ -19,7 +19,7 @@
 
 <script>
 
-//	<% nvram("http_enable,https_enable,http_lanport,https_lanport,http_lan_listeners,http_ipv6,ipv6_service,lan_ifname,remote_management,remote_mgt_https,remote_upgrade,web_wl_filter,web_css,web_adv_scripts,web_dir,ttb_css,ttb_loc,ttb_url,sshd_eas,sshd_pass,sshd_remote,telnetd_eas,http_wanport,http_wanport_bfm,sshd_authkeys,sshd_port,sshd_rport,sshd_forwarding,telnetd_port,rmgt_sip,https_crt_cn,https_crt_save,lan_ipaddr,ne_shlimit,sshd_motd,http_username,jffs2_auto_unmount"); %>
+//	<% nvram("http_enable,https_enable,http_lanport,https_lanport,http_lan_listeners,http_ipv6,ipv6_service,lan_ifname,remote_management,remote_mgt_https,remote_upgrade,web_wl_filter,web_css,web_adv_scripts,web_dir,ttb_css,ttb_loc,ttb_url,sshd_eas,sshd_pass,sshd_remote,telnetd_eas,http_wanport,http_wanport_geo_zone,http_wanport_bfm,sshd_authkeys,sshd_port,sshd_rport,sshd_rport_geo_zone,sshd_forwarding,telnetd_port,rmgt_sip,https_crt_cn,https_crt_save,lan_ipaddr,ne_shlimit,sshd_motd,http_username,jffs2_auto_unmount,geo_zone1_name,geo_zone1_countries,geo_zone2_name,geo_zone2_countries,geo_zone3_name,geo_zone3_countries,geo_zone4_name,geo_zone4_countries,geo_zone5_name,geo_zone5_countries,geo_zone6_name,geo_zone6_countries,geo_zone7_name,geo_zone7_countries,geo_zone8_name,geo_zone8_countries"); %>
 
 var cprefix = 'admin_access';
 var changed = 0;
@@ -28,6 +28,12 @@ var countButton2 = 0;
 var shlimit = nvram.ne_shlimit.split(',');
 if (shlimit.length != 3)
 	shlimit = [0,3,60];
+var geoZoneOptions = [[0, 'None']];
+for (var geoZone = 1; geoZone <= 8; ++geoZone) {
+	var geoName = nvram['geo_zone'+geoZone+'_name'] || '';
+	var geoCountries = nvram['geo_zone'+geoZone+'_countries'] || '';
+	geoZoneOptions.push([geoZone, (geoName ? escapeHTML(geoName) : 'Zone '+geoZone)+(geoCountries ? ' ('+escapeHTML(geoCountries)+')' : ' (not configured)')]);
+}
 
 function bridgeHasManagementAddress(i) {
 	var ip = nvram['lan'+i+'_ipaddr'] || '';
@@ -197,6 +203,7 @@ function verifyFields(focused, quiet) {
 	b = remoteMode != 0;
 	a = E('_http_wanport');
 	elem.display(PR(a), b);
+	elem.display(PR('_http_wanport_geo_zone'), b);
 	if (b) {
 		if (!v_port(a, quiet || !ok)) ok = 0;
 /* HTTPS-BEGIN */
@@ -220,6 +227,7 @@ function verifyFields(focused, quiet) {
 	a = E('_f_sshd_remote').checked;
 	b = E('_sshd_rport');
 	elem.display(PR(b), a);
+	elem.display(PR('_sshd_rport_geo_zone'), a);
 	if ((a) && (!v_port(b, quiet || !ok))) ok = 0;
 
 	a = E('_sshd_authkeys');
@@ -559,6 +567,7 @@ function init() {
 /* HTTPS-END */
 				        1) : 0 },
 				{ title: 'Port', indent: 2, name: 'http_wanport', type: 'text', maxlen: 5, size: 7, suffix: '&nbsp;<small>standard ports 80 and 443 are not recommended<\/small>', value: fixPort(nvram.http_wanport, 8080) },
+				{ title: 'Incoming Geo Zone', indent: 2, name: 'http_wanport_geo_zone', type: 'select', options: geoZoneOptions, value: nvram.http_wanport_geo_zone || 0 },
 /* HTTPS-BEGIN */
 			null,
 			{ title: 'SSL Certificate', rid: 'row_sslcert' },
@@ -651,6 +660,7 @@ function init() {
 /* SIZEOPTMORE-END */
 			{ title: 'WAN Access', name: 'f_sshd_remote', type: 'checkbox', value: nvram.sshd_remote == 1 },
 				{ title: 'WAN Port', indent: 2, name: 'sshd_rport', type: 'text', maxlen: 5, size: 7, value: nvram.sshd_rport },
+				{ title: 'Incoming Geo Zone', indent: 2, name: 'sshd_rport_geo_zone', type: 'select', options: geoZoneOptions, value: nvram.sshd_rport_geo_zone || 0 },
 			{ title: 'Authorized Keys', name: 'sshd_authkeys', type: 'textarea', value: nvram.sshd_authkeys }
 		]);
 	</script>

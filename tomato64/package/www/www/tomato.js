@@ -2784,6 +2784,7 @@ function navi() {
 			['Conntrack/Netfilter',		'ctnf.asp'],
 			['DHCP/DNS/TFTP',		'dhcpdns.asp'],
 			['Firewall',			'firewall.asp'],
+			['Geoblocking',			'geoblocking.asp'],
 /* HTTPS-BEGIN */
 /* ADBLOCK-BEGIN */
 			['Adblock',			'adblock.asp'],

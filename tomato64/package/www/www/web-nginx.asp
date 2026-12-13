@@ -25,11 +25,17 @@
 
 <script>
 
-//	<% nvram("nginx_enable,nginx_php,nginx_keepconf,nginx_port,nginx_upload,nginx_remote,nginx_fqdn,nginx_docroot,nginx_priority,nginx_custom,nginx_httpcustom,nginx_servercustom,nginx_user,nginx_phpconf,nginx_phpfpmconf,nginx_override,nginx_overridefile,nginx_h5aisupport,nginx_sleep,lan_ipaddr"); %>
+//	<% nvram("nginx_enable,nginx_php,nginx_keepconf,nginx_port,nginx_geo_zone,nginx_upload,nginx_remote,nginx_fqdn,nginx_docroot,nginx_priority,nginx_custom,nginx_httpcustom,nginx_servercustom,nginx_user,nginx_phpconf,nginx_phpfpmconf,nginx_override,nginx_overridefile,nginx_h5aisupport,nginx_sleep,lan_ipaddr,geo_zone1_name,geo_zone1_countries,geo_zone2_name,geo_zone2_countries,geo_zone3_name,geo_zone3_countries,geo_zone4_name,geo_zone4_countries,geo_zone5_name,geo_zone5_countries,geo_zone6_name,geo_zone6_countries,geo_zone7_name,geo_zone7_countries,geo_zone8_name,geo_zone8_countries"); %>
 
 var cprefix = 'web_nginx';
 var changed = 0;
 var serviceType = 'nginx';
+var geoZoneOptions = [[0, 'None']];
+for (var geoZone = 1; geoZone <= 8; ++geoZone) {
+	var geoName = nvram['geo_zone'+geoZone+'_name'] || '';
+	var geoCountries = nvram['geo_zone'+geoZone+'_countries'] || '';
+	geoZoneOptions.push([geoZone, (geoName ? escapeHTML(geoName) : 'Zone '+geoZone)+(geoCountries ? ' ('+escapeHTML(geoCountries)+')' : ' (not configured)')]);
+}
 
 function verifyFields(focused, quiet) {
 	if (focused && focused != E('_f_nginx_enable')) /* except on/off */
@@ -54,6 +60,7 @@ function verifyFields(focused, quiet) {
 /* BCMARM-END */
 	E('_f_nginx_h5aisupport').disabled = a;
 	E('_nginx_overridefile').disabled = !a;
+	elem.display(PR('_nginx_geo_zone'), E('_f_nginx_remote').checked);
 
 	if (!a) {
 		if (!v_nodelim(b, quiet, 'Directory', 1) || !v_path(b, quiet, 1))
@@ -185,6 +192,7 @@ function init() {
 			{ title: 'Web Server Port', name: 'nginx_port', type: 'text', maxlen: 5, size: 7, value: fixPort(nvram.nginx_port, 85), suffix: ' <small>default: 85<\/small>' },
 			{ title: 'Upload file size limit', name: 'nginx_upload', type: 'text', maxlen: 5, size: 7, value: nvram.nginx_upload, suffix: ' <small>MB<\/small>'},
 			{ title: 'Allow Remote Access', name: 'f_nginx_remote', type: 'checkbox', value: nvram.nginx_remote == '1' },
+			{ title: 'Incoming Geo Zone', name: 'nginx_geo_zone', type: 'select', options: geoZoneOptions, value: nvram.nginx_geo_zone || 0 },
 			{ title: 'Web Server Name', name: 'nginx_fqdn', type: 'text', maxlen: 255, size: 20, value: nvram.nginx_fqdn },
 			{ title: 'Document Root Path', name: 'nginx_docroot', type: 'text', maxlen: 255, size: 40, value: nvram.nginx_docroot, suffix: ' <small>/index.html / index.htm / index.php<\/small>' },
 			{ title: 'Server Priority', name: 'nginx_priority', type: 'text', maxlen: 8, size:3, value: nvram.nginx_priority, suffix:' <small>Max. Perfor: -20, Min.Perfor: 19, default: 10<\/small>' },
