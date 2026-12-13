@@ -20,7 +20,23 @@
 
 <script>
 
-//	<% nvram("ipv6_portforward,t_model_name,os_version"); %>
+//	<% nvram("ipv6_portforward,t_model_name,os_version,geo_zone1_name,geo_zone1_countries,geo_zone2_name,geo_zone2_countries,geo_zone3_name,geo_zone3_countries,geo_zone4_name,geo_zone4_countries,geo_zone5_name,geo_zone5_countries,geo_zone6_name,geo_zone6_countries,geo_zone7_name,geo_zone7_countries,geo_zone8_name,geo_zone8_countries"); %>
+
+var geoZoneOptions = [[0, 'None']];
+for (var geoZone = 1; geoZone <= 8; ++geoZone) {
+	var geoName = nvram['geo_zone'+geoZone+'_name'] || '';
+	var geoCountries = nvram['geo_zone'+geoZone+'_countries'] || '';
+	var geoLabel = geoName ? escapeHTML(geoName) : 'Zone '+geoZone;
+	geoZoneOptions.push([geoZone, geoLabel+(geoCountries ? ' ('+escapeHTML(geoCountries)+')' : ' (not configured)')]);
+}
+
+function geoZoneLabel(id) {
+	for (var i = 0; i < geoZoneOptions.length; ++i) {
+		if (geoZoneOptions[i][0] == id)
+			return geoZoneOptions[i][1];
+	}
+	return 'Zone '+id;
+}
 
 function show() {
 	showNotice(isup.notice_ip6tables);
@@ -35,18 +51,26 @@ fog.setup = function() {
 		{ type: 'text', maxlen: 140 },
 		{ type: 'text', maxlen: 140 },
 		{ type: 'text', maxlen: 16 },
-		{ type: 'text', maxlen: 32 }]);
-	this.headerSet(['On','Protocol','Src Address','Dest Address','Dest Ports','Description']);
+		{ type: 'text', maxlen: 32 },
+		{ type: 'select', options: geoZoneOptions }]);
+	this.headerSet(['On','Protocol','Src Address','Dest Address','Dest Ports','Description','Geo Zone']);
 	var nv = nvram.ipv6_portforward.split('>');
 	for (var i = 0; i < nv.length; ++i) {
-		var r;
+		var raw = nv[i].split('<');
+		var zone = '0';
 
-		if (r = nv[i].match(/^(\d)<(\d)<(.*)<(.*)<(.+?)<(.*)$/)) {
+		if (raw.length == 7 && /^[0-8]$/.test(raw[6]))
+			zone = raw.pop();
+		else if (raw.length != 6)
+			continue;
+
+		var r = raw.join('<').match(/^(\d)<(\d)<(.*)<(.*)<(.+?)<(.*)$/);
+		if (r) {
 			r[1] *= 1;
 			r[2] *= 1;
 			r[5] = r[5].replace(/:/g, '-');
 
-			fog.insertData(-1, r.slice(1, 7));
+			fog.insertData(-1, r.slice(1, 7).concat([zone]));
 		}
 	}
 	fog.sort(5);
@@ -61,17 +85,18 @@ fog.resetNewEditor = function() {
 	f[3].value = '';
 	f[4].value = '';
 	f[5].value = '';
+	f[6].selectedIndex = 0;
 	ferror.clearAll(fields.getAll(this.newEditor));
 }
 
 fog.dataToView = function(data) {
-	return [(data[0] != '0') ? '&#x2b50' : '', ['TCP', 'UDP', 'Both'][data[1] - 1], (data[2].match(/(.+)-(.+)/)) ? (RegExp.$1 + ' -<br>' + RegExp.$2) : data[2], data[3], data[4], data[5]];
+	return [(data[0] != '0') ? '&#x2b50' : '', ['TCP', 'UDP', 'Both'][data[1] - 1], (data[2].match(/(.+)-(.+)/)) ? (RegExp.$1 + ' -<br>' + RegExp.$2) : data[2], data[3], data[4], data[5], geoZoneLabel(data[6])];
 }
 
 fog.fieldValuesToData = function(row) {
 	var f = fields.getAll(row);
 
-	return [f[0].checked ? 1 : 0,f[1].value,f[2].value,f[3].value,f[4].value,f[5].value];
+	return [f[0].checked ? 1 : 0,f[1].value,f[2].value,f[3].value,f[4].value,f[5].value,f[6].value];
 }
 
 fog.sortCompare = function(a, b) {
@@ -84,6 +109,7 @@ fog.sortCompare = function(a, b) {
 	case 0:
 	case 1:
 	case 4:
+	case 6:
 		r = cmpInt(da[col], db[col]);
 		break;
 	default:
@@ -112,6 +138,9 @@ fog.verifyFields = function(row, quiet) {
 
 	f[5].value = f[5].value.replace(/>/g, '_');
 	if (!v_nodelim(f[5], quiet, 'Description'))
+		return 0;
+
+	if (!/^[0-8]$/.test(f[6].value))
 		return 0;
 
 	return 1;
@@ -184,6 +213,7 @@ function init() {
 		<li><b>Src Address</b> <i>(optional)</i> - Forward only if from this address. Ex: "2001:4860:800b::/48", "me.example.com".</li>
 		<li><b>Dest Address</b> <i>(optional)</i> - The destination address inside the LAN.</li>
 		<li><b>Dest Ports</b> - The ports to be opened for forwarding. Ex: "2345", "200,300", "200-300,400".</li>
+		<li><b>Geo Zone</b> <i>(optional)</i> - Allow this forward only from addresses in the selected country zone. Configure zones under <b>Advanced &gt; Geoblocking</b>.</li>
 	</ul>
 </div>
 

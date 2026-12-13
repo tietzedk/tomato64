@@ -18,15 +18,16 @@ extern char chain_wan_prerouting[];
 static const char tcpudp[2][4] = {"tcp", "udp"};
 
 
-void ipt_forward(ipt_table_t table)
+void ipt_forward(ipt_table_t table, int geozones_ready)
 {
 	char *nv, *nvp, *b;
-	const char *proto, *saddr, *xports, *iport, *iaddr, *desc;
+	const char *proto, *saddr, *xports, *iport, *iaddr, *desc, *zone;
 	const char *c;
 	const char *mdport;
-	int i, n;
+	int i, n, fields, geozone;
 	char ip[64];
 	char src[64];
+	char set_name[16];
 
 	nvp = nv = strdup(nvram_safe_get("portforward"));
 	if (!nv)
@@ -44,8 +45,17 @@ void ipt_forward(ipt_table_t table)
 		 * 192.168.1.5 = dst addr
 		 * desc = desc
 		 */
-		if ((vstrsep(b, "<", &c, &proto, &saddr, &xports, &iport, &iaddr, &desc) < 7) || (*c != '1'))
+		fields = vstrsep(b, "<", &c, &proto, &saddr, &xports, &iport, &iaddr, &desc, &zone);
+		if ((fields < 7) || (*c != '1'))
 			continue;
+
+		geozone = 0;
+		if (fields >= 8 && zone && *zone) {
+			if (zone[1] || zone[0] < '0' || zone[0] > '8')
+				geozone = -1;
+			else
+				geozone = zone[0] - '0';
+		}
 
 		memset(src, 0 ,64);
 		if (!ipt_addr(src, sizeof(src), saddr, "src", IPT_V4, 1, "IPv4 port forwarding", desc))
@@ -83,14 +93,29 @@ void ipt_forward(ipt_table_t table)
 						}
 					}
 				}
-				else /* filter */
-					ipt_write("-A wanin %s -p %s -m %s -d %s %s %s -j %s\n",
-					          src,
-					          c,
-					          c,
-					          ip,
-					          mdport, *iport ? iport : xports,
-					          chain_in_accept);
+				else { /* filter */
+					if (geozone < 0 || (geozone && !geozones_ready))
+						continue;
+					else if (geozone) {
+						snprintf(set_name, sizeof(set_name), "geo%uv4", (unsigned int)geozone);
+						ipt_write("-A wanin %s -p %s -m %s -d %s %s %s -m set --match-set %s src -j %s\n",
+						          src,
+						          c,
+						          c,
+						          ip,
+						          mdport, *iport ? iport : xports,
+						          set_name,
+						          chain_in_accept);
+					}
+					else
+						ipt_write("-A wanin %s -p %s -m %s -d %s %s %s -j %s\n",
+						          src,
+						          c,
+						          c,
+						          ip,
+						          mdport, *iport ? iport : xports,
+						          chain_in_accept);
+				}
 			}
 		}
 	}
@@ -155,15 +180,16 @@ exit:
 }
 
 #ifdef TCONFIG_IPV6
-void ip6t_forward(void)
+void ip6t_forward(int geozones_ready)
 {
 	char *nv, *nvp, *b;
-	const char *proto, *saddr, *daddr, *dports, *desc;
+	const char *proto, *saddr, *daddr, *dports, *desc, *zone;
 	const char *c;
 	const char *mdport;
-	int i;
+	int i, fields, geozone;
 	char src[128];
 	char dst[128];
+	char set_name[16];
 
 	nvp = nv = strdup(nvram_safe_get("ipv6_portforward"));
 	if (!nv)
@@ -180,7 +206,18 @@ void ip6t_forward(void)
 		 * 30,40-45 = dst port
 		 * desc = desc
 		 */
-		if ((vstrsep(b, "<", &c, &proto, &saddr, &daddr, &dports, &desc) < 6) || (*c != '1'))
+		fields = vstrsep(b, "<", &c, &proto, &saddr, &daddr, &dports, &desc, &zone);
+		if ((fields < 6) || (*c != '1'))
+			continue;
+
+		geozone = 0;
+		if (fields >= 7 && zone && *zone) {
+			if (zone[1] || zone[0] < '0' || zone[0] > '8')
+				geozone = -1;
+			else
+				geozone = zone[0] - '0';
+		}
+		if (geozone < 0 || (geozone && !geozones_ready))
 			continue;
 
 		if (!ipt_addr(src, sizeof(src), saddr, "src", IPT_V6, 1, "IPv6 port forwarding", desc))
@@ -193,13 +230,25 @@ void ip6t_forward(void)
 		for (i = 0; i < 2; ++i) {
 			if ((1 << i) & (*proto - '0')) {
 				c = tcpudp[i];
-				ip6t_write("-A wanin %s -p %s -m %s %s%s %s %s -j %s\n",
-				           src,
-				           c,
-				           c,
-				           (*daddr) ? "-d " : "", daddr,
-				           mdport, dports,
-				           chain_in_accept);
+				if (geozone) {
+					snprintf(set_name, sizeof(set_name), "geo%uv6", (unsigned int)geozone);
+					ip6t_write("-A wanin %s -p %s -m %s %s%s %s %s -m set --match-set %s src -j %s\n",
+					           src,
+					           c,
+					           c,
+					           (*daddr) ? "-d " : "", daddr,
+					           mdport, dports,
+					           set_name,
+					           chain_in_accept);
+				}
+				else
+					ip6t_write("-A wanin %s -p %s -m %s %s%s %s %s -j %s\n",
+					           src,
+					           c,
+					           c,
+					           (*daddr) ? "-d " : "", daddr,
+					           mdport, dports,
+					           chain_in_accept);
 			}
 		}
 	}

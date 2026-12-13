@@ -510,6 +510,7 @@ extern void ip6t_write(const char *format, ...);
 #define ip46t_flagged_write(do_ipv6t, do_ip46t, args...) do { if (do_ip46t & IPT_V4) ipt_write(args); } while(0)
 #endif /* TCONFIG_IPV6 */
 extern void ipt_log_unresolved(const char *addr, const char *addrtype, const char *categ, const char *name);
+extern void write_wan_geozone_rules(FILE *fp, int zone, const char *protocol, const char *port, int use_run, int ipv4, int ipv6);
 extern int ipt_addr(char *addr, int maxlen, const char *s, const char *dir, int af, int strict, const char *categ, const char *name);
 extern int ipt_dscp(const char *v, char *opt, const size_t buf_sz);
 #ifndef TOMATO64
@@ -534,10 +535,10 @@ extern void allow_fastnat(const char *service, int allow);
 extern void try_enabling_fastnat(void);
 
 /* forward.c */
-extern void ipt_forward(ipt_table_t table);
+extern void ipt_forward(ipt_table_t table, int geozones_ready);
 extern void ipt_triggered(ipt_table_t table);
 #ifdef TCONFIG_IPV6
-extern void ip6t_forward(void);
+extern void ip6t_forward(int geozones_ready);
 #endif
 
 /* restrict.c */

@@ -69,11 +69,12 @@ static void build_tinc_firewall(const char *port)
 	chains_log_detection();
 
 	fprintf(p, "#!/bin/sh\n");
+	if (strcmp(port, "") == 0)
+		port = "655";
+	write_wan_geozone_rules(p, nvram_get_int("tinc_geo_zone"), "udp", port, 0, 1, 1);
+	write_wan_geozone_rules(p, nvram_get_int("tinc_geo_zone"), "tcp", port, 0, 1, 1);
 
 	if (!nvram_match("tinc_manual_firewall", "2")) {
-		if (strcmp(port, "") == 0)
-			port = "655";
-
 		fprintf(p, "iptables -I INPUT -p udp --dport %s -j %s\n"
 		           "iptables -I INPUT -p tcp --dport %s -j %s\n"
 		           "iptables -I INPUT -i tinc -j %s\n"

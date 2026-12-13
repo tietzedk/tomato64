@@ -23,11 +23,17 @@
 
 <script>
 
-//	<% nvram("wan_ipaddr,wan_hostname,wan_domain,lan_ifname,lan_ipaddr,lan_netmask,wg_adns,wg_enable,wg_poll,wg_tchk,wg_tunchk,wg_sleep,wg_file,wg_ip,wg_fwmark,wg_mtu,wg_preup,wg_postup,wg_predown,wg_postdown,wg_aip,wg_dns,wg_peer_dns,wg_ka,wg_port,wg_key,wg_endpoint,wg_com,wg_lan,wg_rgw,wg_peers,wg_route,wg_firewall,wg_nat,wg_fw,wg_rgwr,wg_routing_val,wg_prio"); %>
+//	<% nvram("wan_ipaddr,wan_hostname,wan_domain,lan_ifname,lan_ipaddr,lan_netmask,wg_adns,wg_enable,wg_poll,wg_tchk,wg_tunchk,wg_sleep,wg_file,wg_ip,wg_fwmark,wg_mtu,wg_preup,wg_postup,wg_predown,wg_postdown,wg_aip,wg_dns,wg_peer_dns,wg_ka,wg_port,wg_key,wg_endpoint,wg_com,wg_lan,wg_rgw,wg_peers,wg_route,wg_firewall,wg_nat,wg_fw,wg_rgwr,wg_routing_val,wg_prio,wg0_geo_zone,wg1_geo_zone,wg2_geo_zone,wg3_geo_zone,wg4_geo_zone,wg5_geo_zone,wg6_geo_zone,wg7_geo_zone,geo_zone1_name,geo_zone1_countries,geo_zone2_name,geo_zone2_countries,geo_zone3_name,geo_zone3_countries,geo_zone4_name,geo_zone4_countries,geo_zone5_name,geo_zone5_countries,geo_zone6_name,geo_zone6_countries,geo_zone7_name,geo_zone7_countries,geo_zone8_name,geo_zone8_countries"); %>
 
 var cprefix = 'vpn_wireguard';
 var changed = 0, i;
 var serviceType = 'wireguard';
+var geoZoneOptions = [[0, 'None']];
+for (i = 1; i <= 8; ++i) {
+	var geoName = nvram['geo_zone'+i+'_name'] || '';
+	var geoCountries = nvram['geo_zone'+i+'_countries'] || '';
+	geoZoneOptions.push([i, (geoName ? escapeHTML(geoName) : 'Zone '+i)+(geoCountries ? ' ('+escapeHTML(geoCountries)+')' : ' (not configured)')]);
+}
 var script_warn = 'Although a snapshot mechanism is applied during startup, introducing custom routing while WireGuard is running and then saving the configuration may corrupt the routing table!';
 for (i = 0; i < WG_INTERFACE_COUNT; i++) serviceLastUp.push('0');
 
@@ -1808,6 +1814,7 @@ function verifyFields(focused, quiet) {
 		elem.display(t+'-peers-generate-title', !ext);
 		elem.display(t+'-peers-generate', !ext);
 		elem.display(PR('_'+t+'_firewall'), ext);
+		elem.display(PR('_'+t+'_geo_zone'), !ext);
 		elem.display(PR('_f_'+t+'_route'), !ext);
 		elem.display(PR('_f_'+t+'_nat'), fw != 'custom' && ext);
 		elem.display(PR('_f_'+t+'_fw'), fw != 'custom' && ext);
@@ -2134,6 +2141,7 @@ function init() {
 				{ title: 'Delay at startup', name: t+'_sleep', type: 'text', maxlen: 5, size: 7, value: nvram[t+'_sleep'], suffix: ' <small>seconds; range: 1 - 99; default: 1<\/small>' },
 				{ title: 'Config file', name: t+'_file', type: 'text', placeholder: 'optional', maxlen: 64, size: 64, value: nvram[t+'_file'] },
 				{ title: 'Port', name: t+'_port', type: 'text', maxlen: 5, size: 10, placeholder: (51820+i), value: nvram[t+'_port'] },
+				{ title: 'Incoming Geo Zone', name: t+'_geo_zone', type: 'select', options: geoZoneOptions, value: nvram[t+'_geo_zone'] || 0 },
 				{ title: 'Private Key', multi: [
 					{ title: '', name: t+'_key', type: 'password', maxlen: 44, size: 48, value: nvram[t+'_key'], peekaboo: 1 },
 					{ title: '', custom: '<input type="button" value="Generate" onclick="generateInterfaceKey('+i+')" id="'+t+'_keygen">' }

@@ -99,6 +99,7 @@ struct nvram_tuple ftp_defaults[] = {
 	{ "ftp_users",			""				},
 	{ "ftp_custom",			""				},
 	{ "ftp_sip",			""				},	/* wan ftp access: source ip address(es) */
+	{ "ftp_geo_zone",		"0"				},
 	{ "ftp_limit",			"0,3,60"			},
 	{ "ftp_tls",			"0"				},
 	{ "log_ftp",			"0"				},
@@ -495,6 +496,7 @@ struct nvram_tuple bsd_defaults[] = {
 	{ "vpns" #i "_proto",		"udp"				}, \
 	{ "vpns" #i "_port",		OVPNP_LOCAL_OCTET(i)		}, \
 	{ "vpns" #i "_firewall",	"auto"				}, \
+	{ "vpns" #i "_geo_zone",	"0"				}, \
 	{ "vpns" #i "_cipher",		"AES-128-CBC"			}, \
 	{ "vpns" #i "_digest",		"default"			}, \
 	{ "vpns" #i "_dhcp",		"1"				}, \
@@ -627,6 +629,7 @@ struct nvram_tuple bsd_defaults[] = {
 	{"wg" #i "_key",		""				}, \
 	{"wg" #i "_endpoint",		""				}, \
 	{"wg" #i "_port",		""				}, \
+	{"wg" #i "_geo_zone",		"0"				}, \
 	{"wg" #i "_ip",			"10." WG_LOCAL_OCTET(i) ".0.1/24"}, \
 	{"wg" #i "_fwmark",		"0"				}, \
 	{"wg" #i "_mtu",		"1420"				}, \
@@ -1390,6 +1393,24 @@ struct nvram_tuple router_defaults[] = {
 	{ "wl_distance",		""				},
 
 /* forward-* */
+	{ "geo_block_zones",		""				},
+	{ "geo_zone_refresh_hours",	"24"				},
+	{ "geo_zone1_name",		""				},
+	{ "geo_zone1_countries",	""				},
+	{ "geo_zone2_name",		""				},
+	{ "geo_zone2_countries",	""				},
+	{ "geo_zone3_name",		""				},
+	{ "geo_zone3_countries",	""				},
+	{ "geo_zone4_name",		""				},
+	{ "geo_zone4_countries",	""				},
+	{ "geo_zone5_name",		""				},
+	{ "geo_zone5_countries",	""				},
+	{ "geo_zone6_name",		""				},
+	{ "geo_zone6_countries",	""				},
+	{ "geo_zone7_name",		""				},
+	{ "geo_zone7_countries",	""				},
+	{ "geo_zone8_name",		""				},
+	{ "geo_zone8_countries",	""				},
 #if defined(TCONFIG_NVRAM_32K) || defined(TCONFIG_OPTIMIZE_SIZE)
 	{ "portforward",		""				},
 	{ "trigforward",		""				},
@@ -1471,6 +1492,7 @@ struct nvram_tuple router_defaults[] = {
 	{ "http_passwd",		"admin"				},	/* Password */
 	{ "remote_management",		"0"				},	/* Remote Management [1|0] */
 	{ "http_wanport",		"8080"				},	/* WAN port to listen on */
+	{ "http_wanport_geo_zone",	"0"				},
 	{ "http_lanport",		"80"				},	/* LAN port to listen on */
 	{ "http_enable",		"1"				},	/* HTTP server enable/disable */
 #ifndef TOMATO64
@@ -1516,6 +1538,7 @@ struct nvram_tuple router_defaults[] = {
 	{ "sshd_remote",		"0"				},
 	{ "sshd_motd",			"1"				},
 	{ "sshd_rport",			"22"				},
+	{ "sshd_rport_geo_zone",	"0"				},
 	{ "sshd_authkeys",		""				},
 	{ "sshd_hostkey",		""				},
 	{ "sshd_dsskey",		""				},
@@ -1832,10 +1855,12 @@ struct nvram_tuple router_defaults[] = {
 	{ "pptpc_dfltroute",		"0"				},
 	{ "pptpc_stateless",		"1"				},
 	{ "pptpd_chap",			"0"				},	/* 0/1/2 (Auto/MS-CHAPv1/MS-CHAPv2) */
+	{ "pptpd_geo_zone",		"0"				},
 #endif /* TCONFIG_PPTPD */
 
 #ifdef TCONFIG_TINC
 	{"tinc_enable",			"0"				},
+	{"tinc_geo_zone",		"0"				},
 	{"tinc_name",			""				},
 	{"tinc_devicetype",		"tun"				},	/* tun, tap */
 	{"tinc_mode",			"switch"			},	/* switch, hub */
@@ -1958,6 +1983,7 @@ struct nvram_tuple router_defaults[] = {
 	{ "nginx_docroot",		"/www"				},	/* path for server files */
 	{ "nginx_port",			"85"				},	/* port to listen */
 	{ "nginx_remote",		"0"				},	/* open port from WAN side */
+	{ "nginx_geo_zone",		"0"				},
 	{ "nginx_fqdn",			"Tomato64"			},	/* server name */
 	{ "nginx_upload",		"100"				},	/* upload file size limit */
 	{ "nginx_priority",		"10"				},	/* server priority = worker_priority */

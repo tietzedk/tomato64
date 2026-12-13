@@ -639,6 +639,10 @@ static void wg_build_firewall(const int unit)
 		            " \"$@\" || STATUS=1\n"
 		            "}\n");
 
+		if (atoi(getNVRAMVar("wg%d_com", unit)) != 3)
+			write_wan_geozone_rules(fp, atoi(getNVRAMVar("wg%d_geo_zone", unit)), "udp", ctx->port,
+			                         1, 1, 1);
+
 		nvi = atoi(getNVRAMVar("wg%d_fw", unit));
 
 		/* Handle firewall rules if appropriate */

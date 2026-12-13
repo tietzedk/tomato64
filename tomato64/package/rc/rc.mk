@@ -27,6 +27,7 @@ endef
 
 define RC_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/rc $(TARGET_DIR)/sbin
+	$(INSTALL) -D -m 0755 $(@D)/netzones.sh $(TARGET_DIR)/usr/sbin/netzones.sh
 	ln -sf rc $(TARGET_DIR)/sbin/init
 	ln -sf rc $(TARGET_DIR)/sbin/console
 	ln -sf rc $(TARGET_DIR)/sbin/hotplug

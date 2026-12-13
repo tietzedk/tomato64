@@ -71,6 +71,8 @@ static void build_ftpd_firewall_script(void)
 	fprintf(p, "#!/bin/sh\n"
 	           "iptables -t nat -A WANPREROUTING -p tcp --dport %s -j DNAT --to-destination %s\n",
 	           nvram_safe_get("ftp_port"), nvram_safe_get("lan_ipaddr"));
+	write_wan_geozone_rules(p, nvram_get_int("ftp_geo_zone"), "tcp",
+	                        nvram_safe_get("ftp_port"), 0, 1, 1);
 
 	/* FTP conn limit */
 	strlcpy(s, nvram_safe_get("ftp_limit"), sizeof(s));
