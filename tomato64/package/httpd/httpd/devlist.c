@@ -15,6 +15,7 @@
 #endif /* TOMATO64 */
 
 #include <ctype.h>
+#include <arpa/inet.h>
 #include <sys/ioctl.h>
 #include <net/if.h>
 #include <sys/stat.h>
@@ -87,6 +88,105 @@ void asp_arplist(int argc, char **argv)
 	}
 	web_puts("];\n");
 }
+
+#ifdef TCONFIG_IPV6
+static void asp_ipv6_neigh(void)
+{
+	FILE *f, *boot_file;
+	char s[256], ip[INET6_ADDRSTRLEN], ip_normalized[INET6_ADDRSTRLEN];
+	char boot_id[64];
+	char mac[18], dev[IFNAMSIZ], host[NI_MAXHOST];
+	char comma = ' ';
+	char *c, *js_boot_id, *js_dev, *js_host, *js_wan6face;
+	const char *wan6face;
+	struct in6_addr addr;
+	unsigned int i;
+	int valid_mac, status;
+
+	web_puts("\nipv6_ra_cache_boot_id = '");
+	if ((boot_file = fopen("/proc/sys/kernel/random/boot_id", "r")) != NULL) {
+		if (fgets(boot_id, sizeof(boot_id), boot_file)) {
+			boot_id[strcspn(boot_id, "\r\n")] = '\0';
+			js_boot_id = js_string(boot_id);
+			if (js_boot_id) {
+				web_puts(js_boot_id);
+				free(js_boot_id);
+			}
+			else
+				syslog(LOG_ERR, "status-devices: failed to encode router boot ID");
+		}
+		else
+			syslog(LOG_ERR, "status-devices: failed to read router boot ID");
+		fclose(boot_file);
+	}
+	else
+		syslog(LOG_ERR, "status-devices: failed to open router boot ID");
+	web_puts("';\n");
+
+	wan6face = ipv6_enabled() ? get_wan6face() : "";
+	js_wan6face = js_string(wan6face ? wan6face : "");
+	web_printf("\nipv6_wan_ifname = '%s';\n", js_wan6face ? js_wan6face : "");
+	if (!js_wan6face)
+		syslog(LOG_ERR, "status-devices: failed to encode IPv6 WAN interface");
+	free(js_wan6face);
+
+	web_puts("\nipv6_neigh = [");
+	if (ipv6_enabled()) {
+		if ((f = popen("ip -6 neigh show", "r")) == NULL)
+			syslog(LOG_ERR, "status-devices: failed to read IPv6 neighbor table");
+		else {
+			while (fgets(s, sizeof(s), f)) {
+				if (sscanf(s, "%45s dev %15s lladdr %17s", ip, dev, mac) != 3)
+					continue;
+
+				if (strstr(s, " FAILED") || strstr(s, " INCOMPLETE"))
+					continue;
+				if (inet_pton(AF_INET6, ip, &addr) != 1)
+					continue;
+				if ((IN6_IS_ADDR_LINKLOCAL(&addr) &&
+				     (!wan6face || !*wan6face || strcmp(dev, wan6face) != 0)) ||
+				    IN6_IS_ADDR_LOOPBACK(&addr) ||
+				    IN6_IS_ADDR_MULTICAST(&addr) || IN6_IS_ADDR_UNSPECIFIED(&addr))
+					continue;
+
+				if (strlen(mac) != 17 || strcmp(mac, "00:00:00:00:00:00") == 0)
+					continue;
+				valid_mac = 1;
+				for (i = 0; i < 17; ++i) {
+					if (((i + 1) % 3 == 0 && mac[i] != ':') ||
+					    ((i + 1) % 3 != 0 && !isxdigit((unsigned char)mac[i]))) {
+						valid_mac = 0;
+						break;
+					}
+				}
+				if (!valid_mac)
+					continue;
+
+				if (!inet_ntop(AF_INET6, &addr, ip_normalized, sizeof(ip_normalized)))
+					continue;
+				if ((resolve_addr(ip_normalized, host) != 0) || (strcmp(ip_normalized, host) == 0))
+					memset(host, 0, sizeof(host));
+
+				if ((c = strchr(host, '.')) != NULL)
+					*c = 0;
+
+				strupr(mac);
+				js_dev = js_string(dev);
+				js_host = js_string(host);
+				web_printf("%c['%s','%s','%s','%s']", comma, ip_normalized, mac,
+				           js_dev ? js_dev : "", js_host ? js_host : "");
+				free(js_dev);
+				free(js_host);
+				comma = ',';
+			}
+
+			if ((status = pclose(f)) != 0)
+				syslog(LOG_WARNING, "status-devices: IPv6 neighbor query exited with status %d", status);
+		}
+	}
+	web_puts("];\n");
+}
+#endif /* TCONFIG_IPV6 */
 
 /* checkme: any easier way to do this? */
 static int get_wds_ifname(const struct ether_addr *ea, char *ifname)
@@ -258,14 +358,24 @@ static void get_wl_clients_openwrt(char *comma)
 void asp_devlist(int argc, char **argv)
 {
 	FILE *f;
-	char buf[1024], buf2[32], mac[32], ip[40], hostname[256];
+	char buf[1024], buf2[32], mac[32], ip[INET6_ADDRSTRLEN], hostname[256];
+	struct in_addr lease_addr;
 	char comma;
 	char *host;
 	unsigned long expires;
 	int i, dhcp_enabled;
+#ifdef TCONFIG_IPV6
+	struct in6_addr lease_addr6;
+	char comma6;
+	char mac_status[16];
+	int ipv6_dhcp_enabled;
+#endif
 
 	/* must be here for easier call via update.cgi. arg is ignored */
 	asp_arplist(0, NULL);
+#ifdef TCONFIG_IPV6
+	asp_ipv6_neigh();
+#endif
 	asp_wlnoise(0, NULL);
 
 	web_puts("wldev = [");
@@ -278,8 +388,10 @@ void asp_devlist(int argc, char **argv)
 #endif /* TOMATO64 */
 	web_puts("];\n");
 
-	char *nvram_argv[] = { "wan_ifname,wan_iface,wan_proto,wan_ifnameX,wan_ifnames,wan_ipaddr,wan_hwaddr,wan_ppp_get_ip,wan_gateway_get,wan_gateway,wan_pptp_dhcp,wan_pptp_server_ip,\
-lan_ifname,lan_ifnames,lan_ipaddr,lan_netmask,web_svg,web_css,cstats_enable,cstats_labels,dhcpd_static,wl_ifname,wl_mode,wl_radio,wl_nband,wl_wds_enable" };
+	char *nvram_argv[] = {
+		"wan_ifname,wan_iface,wan_proto,wan_ifnameX,wan_ifnames,wan_ipaddr,wan_hwaddr,wan_ppp_get_ip,wan_gateway_get,wan_gateway,wan_pptp_dhcp,wan_pptp_server_ip,"
+		"lan_ifname,lan_ifnames,lan_ipaddr,lan_netmask,web_svg,web_css,cstats_enable,cstats_labels,dhcpd_static,wl_ifname,wl_mode,wl_radio,wl_nband,wl_wds_enable,ipv6_service,ipv6_radvd,ipv6_dhcpd,ipv6_lease_time,ipv6_pd_pltime"
+	};
 
 	asp_nvram(1, nvram_argv);
 
@@ -294,7 +406,15 @@ lan_ifname,lan_ifnames,lan_ipaddr,lan_netmask,web_svg,web_css,cstats_enable,csta
 			}
 	}
 
-	if (dhcp_enabled) {
+#ifdef TCONFIG_IPV6
+	ipv6_dhcp_enabled = ipv6_enabled() && nvram_get_int("ipv6_dhcpd");
+#endif
+
+	if (dhcp_enabled
+#ifdef TCONFIG_IPV6
+	    || ipv6_dhcp_enabled
+#endif
+	   ) {
 		f_write(lease_file_tmp, NULL, 0, 0, 0666);
 
 		/* dump the leases to a file */
@@ -310,7 +430,9 @@ lan_ifname,lan_ifnames,lan_ipaddr,lan_netmask,web_svg,web_css,cstats_enable,csta
 		if ((f = fopen(lease_file, "r"))) {
 			comma = ' ';
 			while (fgets(buf, sizeof(buf), f)) {
-				if (sscanf(buf, "%lu %17s %39s %255s", &expires, mac, ip, hostname) != 4)
+				if (!dhcp_enabled ||
+				    sscanf(buf, "%lu %31s %45s %255s", &expires, mac, ip, hostname) != 4 ||
+				    inet_pton(AF_INET, ip, &lease_addr) != 1)
 					continue;
 
 				host = js_string((hostname[0] == '*') ? "" : hostname);
@@ -327,9 +449,45 @@ lan_ifname,lan_ifnames,lan_ipaddr,lan_netmask,web_svg,web_css,cstats_enable,csta
 			}
 			fclose(f);
 		}
-		unlink(lease_file);
 	}
 	web_puts("];\n");
+#ifdef TCONFIG_IPV6
+	web_puts("ipv6_dhcp = [");
+	comma6 = ' ';
+	if (ipv6_dhcp_enabled && (f = fopen(lease_file, "r"))) {
+		while (fgets(buf, sizeof(buf), f)) {
+			mac_status[0] = '\0';
+			if (sscanf(buf, "%lu %31s %45s %255s %15s", &expires, mac, ip, hostname, mac_status) < 4 ||
+			    inet_pton(AF_INET6, ip, &lease_addr6) != 1 ||
+			    IN6_IS_ADDR_LINKLOCAL(&lease_addr6) || IN6_IS_ADDR_LOOPBACK(&lease_addr6) ||
+			    IN6_IS_ADDR_MULTICAST(&lease_addr6) || IN6_IS_ADDR_UNSPECIFIED(&lease_addr6))
+				continue;
+
+			strupr(mac);
+			host = js_string((hostname[0] == '*') ? "" : hostname);
+			if (expires == 0) {
+				memset(buf2, 0, sizeof(buf2)); /* reset */
+				strlcpy(buf2, "non-expiring", sizeof(buf2));
+			}
+			else
+				reltime(expires, buf2, sizeof(buf2));
+
+			web_printf("%c['%s','%s','%s','%s','%s']", comma6, ip, mac,
+			           host ? host : "", buf2,
+			           strcmp(mac_status, "observed") == 0 ? "observed" : "");
+			free(host);
+			comma6 = ',';
+		}
+		fclose(f);
+	}
+	web_puts("];\n");
+#endif
+	if (dhcp_enabled
+#ifdef TCONFIG_IPV6
+	    || ipv6_dhcp_enabled
+#endif
+	   )
+		unlink(lease_file);
 #if defined(TCONFIG_BCMARM) || defined(TCONFIG_MIPSR2)
 	web_puts("gc_time = ");
 	memset(buf, 0, sizeof(buf));

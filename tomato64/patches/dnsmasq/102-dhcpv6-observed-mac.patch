@@ -1,0 +1,398 @@
+--- a/src/dnsmasq.h
++++ b/src/dnsmasq.h
+@@ -884,6 +884,10 @@
+ #ifdef HAVE_DHCP6
+   struct in6_addr addr6;
+   unsigned int iaid;
++#ifdef HAVE_TOMATO
++  unsigned char tomato_mac6[6];
++  int tomato_mac6_valid;
++#endif
+   struct slaac_address {
+     struct in6_addr addr;
+     time_t ping_time;
+@@ -1660,6 +1664,10 @@
+ void lease_ping_reply(struct in6_addr *sender, unsigned char *packet, char *interface);
+ void lease_update_slaac(time_t now);
+ void lease_set_iaid(struct dhcp_lease *lease, unsigned int iaid);
++#ifdef HAVE_TOMATO
++int lease_observe_mac6(struct in6_addr *addr, int interface,
++		       const unsigned char *mac, size_t maclen, time_t now);
++#endif
+ void lease_make_duid(time_t now);
+ #endif
+ void lease_set_hwaddr(struct dhcp_lease *lease, const unsigned char *hwaddr,
+--- a/src/lease.c
++++ b/src/lease.c
+@@ -20,6 +20,48 @@
+ static struct dhcp_lease *leases = NULL, *old_leases = NULL;
+ static int dns_dirty, file_dirty, leases_left;
+ 
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP6)
++static int tomato_valid_mac6(const unsigned char *mac, size_t len)
++{
++  static const unsigned char zero[6] = { 0 };
++  return len == 6 && !(mac[0] & 1) && memcmp(mac, zero, 6) != 0;
++}
++
++static void tomato_clear_mac6(struct dhcp_lease *lease)
++{
++  if (lease->tomato_mac6_valid)
++    {
++      lease->tomato_mac6_valid = 0;
++      file_dirty = 1;
++    }
++}
++
++static int tomato_set_mac6(struct dhcp_lease *lease, const unsigned char *mac,
++			   size_t len)
++{
++  if (!lease->clid || lease->clid_len == 0 || !tomato_valid_mac6(mac, len))
++    return 0;
++  if (lease->tomato_mac6_valid && memcmp(lease->tomato_mac6, mac, 6) == 0)
++    return 0;
++  memcpy(lease->tomato_mac6, mac, 6);
++  lease->tomato_mac6_valid = 1;
++  file_dirty = 1;
++  return 1;
++}
++
++int lease_observe_mac6(struct in6_addr *addr, int interface,
++		       const unsigned char *mac, size_t maclen, time_t now)
++{
++  struct dhcp_lease *lease = lease6_find_by_plain_addr(addr);
++
++  if (!lease || interface <= 0 || lease->last_interface != interface ||
++      (lease->expires != 0 && difftime(lease->expires, now) <= 0))
++    return 0;
++
++  return tomato_set_mac6(lease, mac, maclen);
++}
++#endif
++
+ static int read_leases(time_t now, FILE *leasestream)
+ {
+   unsigned long ei;
+@@ -56,6 +98,38 @@
+ 	  }
+ #endif
+ 
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP6)
++	if (strcmp(daemon->dhcp_buff3, "tomato-mac6") == 0)
++	  {
++	    unsigned int mac[6];
++	    unsigned char bytes[6];
++	    char extra;
++	    int i;
++
++	    if (fscanf(leasestream, " %764s", daemon->packet) != 1)
++	      return 0;
++	    for (i = 0; i < 17 && daemon->packet[i]; i++)
++	      if ((i % 3 == 2 && daemon->packet[i] != ':') ||
++		  (i % 3 != 2 && !isxdigit((unsigned char)daemon->packet[i])))
++		break;
++	    if (inet_pton(AF_INET6, daemon->dhcp_buff2, &addr.addr6) != 1 ||
++		i != 17 || daemon->packet[17] != '\0' ||
++		sscanf(daemon->packet, "%2x:%2x:%2x:%2x:%2x:%2x%c",
++		       &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5], &extra) != 6)
++	      {
++		my_syslog(MS_DHCP | LOG_WARNING, _("ignoring invalid DHCPv6 MAC cache entry"));
++		continue;
++	      }
++	    for (i = 0; i < 6; i++)
++	      bytes[i] = mac[i];
++	    if (!tomato_valid_mac6(bytes, sizeof(bytes)))
++	      my_syslog(MS_DHCP | LOG_WARNING, _("ignoring invalid DHCPv6 MAC cache entry"));
++	    else if ((lease = lease6_find_by_plain_addr(&addr.addr6)))
++	      tomato_set_mac6(lease, bytes, sizeof(bytes));
++	    continue;
++	  }
++#endif
++
+ 	/* Weird backwards compatible way of adding extra fields to leases */
+ 	if ((strcmp(daemon->dhcp_buff3, "vendorclass") == 0 || strcmp(daemon->dhcp_buff3, "agent-info") == 0))
+ 	  {
+@@ -303,6 +377,10 @@
+ 	{
+ 	  if (lease->agent_id || lease->vendorclass)
+ 	    extras = 1;
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP6)
++	  if ((lease->flags & (LEASE_TA | LEASE_NA)) && lease->tomato_mac6_valid)
++	    extras = 1;
++#endif
+ 	  
+ #ifdef HAVE_DHCP6
+ 	  if (lease->flags & (LEASE_TA | LEASE_NA))
+@@ -406,6 +484,13 @@
+ 	      else
+ #endif
+ 		inet_ntop(AF_INET, &lease->addr, daemon->addrbuff, ADDRSTRLEN);
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP6)
++	      if ((lease->flags & (LEASE_TA | LEASE_NA)) && lease->tomato_mac6_valid)
++		ourprintf(&err, "tomato-mac6 %s %02x:%02x:%02x:%02x:%02x:%02x\n",
++			  daemon->addrbuff, lease->tomato_mac6[0], lease->tomato_mac6[1],
++			  lease->tomato_mac6[2], lease->tomato_mac6[3],
++			  lease->tomato_mac6[4], lease->tomato_mac6[5]);
++#endif
+ 	      
+ 	      if (lease->agent_id)
+ 		{
+@@ -523,6 +608,19 @@
+   return 1;
+ }
+ 
++#if defined(HAVE_TOMATO) && defined(HAVE_LINUX_NETWORK)
++static int tomato_ignore_neighbor(int family, void *addr, char *mac,
++				  size_t maclen, void *arg)
++{
++  (void)family;
++  (void)addr;
++  (void)mac;
++  (void)maclen;
++  (void)arg;
++  return 1;
++}
++#endif
++
+ void lease_ping_reply(struct in6_addr *sender, unsigned char *packet, char *interface)
+ {
+   /* We may be doing RA but not DHCPv4, in which case the lease
+@@ -565,6 +663,12 @@
+   for (lease = leases; lease; lease = lease->next)
+     if (lease->new_interface != 0) 
+       lease_set_interface(lease, lease->new_interface, now);
++
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP6) && defined(HAVE_LINUX_NETWORK)
++  if (daemon->doing_dhcp6 &&
++      iface_enumerate(AF_UNSPEC, NULL, (callback_t){.af_unspec=tomato_ignore_neighbor}) != 1)
++    my_syslog(MS_DHCP | LOG_WARNING, _("failed to read IPv6 neighbors for lease MAC cache"));
++#endif
+ }
+ 
+ #ifdef HAVE_DHCP6
+@@ -920,6 +1024,12 @@
+ {
+   time_t exp;
+ 
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP6)
++  if ((lease->flags & (LEASE_TA | LEASE_NA)) && lease->expires != 0 &&
++      difftime(lease->expires, now) <= 0)
++    tomato_clear_mac6(lease);
++#endif
++
+   if (len == 0xffffffff)
+     {
+       exp = 0;
+@@ -960,6 +1070,9 @@
+ {
+   if (lease->iaid != iaid)
+     {
++#ifdef HAVE_TOMATO
++      tomato_clear_mac6(lease);
++#endif
+       lease->iaid = iaid;
+       lease->flags |= LEASE_CHANGED;
+     }
+@@ -978,6 +1091,13 @@
+   (void)force;
+   (void)now;
+ 
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP6)
++  if ((lease->flags & (LEASE_TA | LEASE_NA)) && clid_len != 0 && clid &&
++      lease->clid && (lease->clid_len != clid_len ||
++		      memcmp(lease->clid, clid, clid_len) != 0))
++    tomato_clear_mac6(lease);
++#endif
++
+   if (hw_len != lease->hwaddr_len ||
+       hw_type != lease->hwaddr_type || 
+       (hw_len != 0 && memcmp(lease->hwaddr, hwaddr, hw_len) != 0))
+@@ -1021,6 +1141,11 @@
+       lease->clid_len = clid_len;
+       memcpy(lease->clid, clid, clid_len);
+     }
++
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP6)
++  if ((lease->flags & (LEASE_TA | LEASE_NA)) && hw_type == ARPHRD_ETHER && hw_len == 6)
++    tomato_set_mac6(lease, hwaddr, hw_len);
++#endif
+   
+ #ifdef HAVE_DHCP6
+   if (change)
+@@ -1181,6 +1306,11 @@
+   if (lease->last_interface == interface)
+     return;
+ 
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP6)
++  if ((lease->flags & (LEASE_TA | LEASE_NA)) && lease->last_interface != 0)
++    tomato_clear_mac6(lease);
++#endif
++
+   lease->last_interface = interface;
+   lease->flags |= LEASE_CHANGED; 
+ 
+@@ -1399,6 +1529,22 @@
+   /* dump the leases file */
+   if ((f = fopen("/var/tmp/dhcp/leases.!", "w")) != NULL) {
+     for (lease = leases; lease; lease = lease->next) {
++#ifdef HAVE_DHCP6
++	if (lease->flags & (LEASE_TA | LEASE_NA)) {
++	  const unsigned char *mac = lease->tomato_mac6;
++	  inet_ntop(AF_INET6, &lease->addr6, buf, ADDRSTRLEN);
++	  if (lease->tomato_mac6_valid)
++	    fprintf(f, "%lu %02X:%02X:%02X:%02X:%02X:%02X %s %s observed\n",
++	            (lease->expires == 0) ? 0UL : (unsigned long)(lease->expires - now),
++	            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
++	            buf, lease->hostname && *lease->hostname ? lease->hostname : "*");
++	  else
++	    fprintf(f, "%lu 00:00:00:00:00:00 %s %s unknown\n",
++	            (lease->expires == 0) ? 0UL : (unsigned long)(lease->expires - now),
++	            buf, lease->hostname && *lease->hostname ? lease->hostname : "*");
++	  continue;
++	}
++#endif
+ 	if (lease->hwaddr_type == ARPHRD_ETHER && lease->hwaddr_len == 6) {
+ #ifdef HAVE_DHCP6 /* only dump dhcpv6 if we have it */
+ 	  if (lease->flags & (LEASE_TA | LEASE_NA))
+@@ -1413,14 +1559,6 @@
+ 	              buf,
+ 	              ((lease->hostname) && (strlen(lease->hostname) > 0)) ? lease->hostname : "*");
+ 	}
+-#ifdef HAVE_DHCP6
+-	else if (lease->flags & (LEASE_TA | LEASE_NA)) {
+-	  inet_ntop(AF_INET6, &lease->addr6, buf, ADDRSTRLEN);
+-	  fprintf(f, "%lu 00:00:00:00:00:00 %s %s\n",
+-	          (lease->expires == 0) ? 0UL : (unsigned long)(lease->expires - now),
+-	          buf, ((lease->hostname) && (strlen(lease->hostname) > 0)) ? lease->hostname : "*");
+-	}
+-#endif
+     }
+     fclose(f);
+     rename("/var/tmp/dhcp/leases.!", "/var/tmp/dhcp/leases");
+--- a/src/netlink.c
++++ b/src/netlink.c
+@@ -61,6 +61,7 @@
+ {
+   struct sockaddr_nl addr;
+   socklen_t slen = sizeof(addr);
++  char *warning = NULL;
+ 
+   addr.nl_family = AF_NETLINK;
+   addr.nl_pad = 0;
+@@ -69,14 +70,23 @@
+   addr.nl_groups |= RTMGRP_IPV4_IFADDR;  
+   addr.nl_groups |= RTMGRP_IPV6_ROUTE;
+   addr.nl_groups |= RTMGRP_IPV6_IFADDR;
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP) && defined(HAVE_DHCP6)
++  if (daemon->doing_dhcp6)
++    addr.nl_groups |= RTMGRP_NEIGH;
++#endif
+ 
+   /* May not be able to have permission to set multicast groups don't die in that case */
+   if ((daemon->netlinkfd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE)) != -1)
+     {
+       if (bind(daemon->netlinkfd, (struct sockaddr *)&addr, sizeof(addr)) == -1)
+ 	{
++	  int saved_errno = errno;
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP) && defined(HAVE_DHCP6)
++	  if (saved_errno == EPERM && daemon->doing_dhcp6)
++	    warning = _("cannot subscribe to IPv6 neighbor updates for lease MAC cache");
++#endif
+ 	  addr.nl_groups = 0;
+-	  if (errno != EPERM || bind(daemon->netlinkfd, (struct sockaddr *)&addr, sizeof(addr)) == -1)
++	  if (saved_errno != EPERM || bind(daemon->netlinkfd, (struct sockaddr *)&addr, sizeof(addr)) == -1)
+ 	    daemon->netlinkfd = -1;
+ 	}
+     }
+@@ -92,7 +102,7 @@
+   iov.iov_len = 100;
+   iov.iov_base = safe_malloc(iov.iov_len);
+   
+-  return NULL;
++  return warning;
+ }
+ 
+ static ssize_t netlink_recv(int flags)
+@@ -308,12 +318,20 @@
+ 	    struct rtattr *rta = NDA_RTA(neigh);
+ 	    unsigned int len1 = h->nlmsg_len - NLMSG_LENGTH(sizeof(*neigh));
+ 	    size_t maclen = 0;
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP) && defined(HAVE_DHCP6)
++	    size_t addrlen = 0;
++#endif
+ 	    char *inaddr = NULL, *mac = NULL;
+ 	    
+ 	    while (RTA_OK(rta, len1))
+ 	      {
+ 		if (rta->rta_type == NDA_DST)
+-		  inaddr = (char *)(rta+1);
++		  {
++		    inaddr = (char *)(rta+1);
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP) && defined(HAVE_DHCP6)
++		    addrlen = RTA_PAYLOAD(rta);
++#endif
++		  }
+ 		else if (rta->rta_type == NDA_LLADDR)
+ 		  {
+ 		    maclen = rta->rta_len - sizeof(struct rtattr);
+@@ -325,8 +343,17 @@
+ 
+ 	    if (!(neigh->ndm_state & (NUD_NOARP | NUD_INCOMPLETE | NUD_FAILED)) &&
+ 		inaddr && mac && callback_ok)
+-	      if (!callback.af_unspec(neigh->ndm_family, inaddr, mac, maclen, parm))
+-		callback_ok = 0;
++	      {
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP) && defined(HAVE_DHCP6)
++		if (daemon->doing_dhcp6 && neigh->ndm_family == AF_INET6 && addrlen == sizeof(struct in6_addr) &&
++		    (neigh->ndm_state & (NUD_REACHABLE | NUD_STALE | NUD_DELAY | NUD_PROBE | NUD_PERMANENT)) &&
++		    lease_observe_mac6((struct in6_addr *)inaddr, neigh->ndm_ifindex,
++				       (unsigned char *)mac, maclen, dnsmasq_time()))
++		  queue_event(EVENT_ALARM);
++#endif
++		if (!callback.af_unspec(neigh->ndm_family, inaddr, mac, maclen, parm))
++		  callback_ok = 0;
++	      }
+ 	  }
+ #ifdef HAVE_DHCP6
+ 	else if (h->nlmsg_type == RTM_NEWLINK && family == AF_LOCAL)
+@@ -409,6 +436,40 @@
+       queue_event(EVENT_NEWADDR);
+       state |= STATE_NEWADDR;
+     }
++#if defined(HAVE_TOMATO) && defined(HAVE_DHCP) && defined(HAVE_DHCP6)
++  else if (h->nlmsg_pid == 0 && h->nlmsg_type == RTM_NEWNEIGH &&
++	   h->nlmsg_len >= NLMSG_LENGTH(sizeof(struct ndmsg)))
++    {
++      struct ndmsg *neigh = NLMSG_DATA(h);
++      struct rtattr *rta = NDA_RTA(neigh);
++      unsigned int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*neigh));
++      struct in6_addr *addr = NULL;
++      unsigned char *mac = NULL;
++      size_t maclen = 0;
++      time_t now;
++
++      if (neigh->ndm_family != AF_INET6 ||
++	  !(neigh->ndm_state & (NUD_REACHABLE | NUD_STALE | NUD_DELAY | NUD_PROBE | NUD_PERMANENT)) ||
++	  (neigh->ndm_state & (NUD_NOARP | NUD_INCOMPLETE | NUD_FAILED)))
++	return state;
++
++      while (RTA_OK(rta, len))
++	{
++	  if (rta->rta_type == NDA_DST && RTA_PAYLOAD(rta) == sizeof(*addr))
++	    addr = RTA_DATA(rta);
++	  else if (rta->rta_type == NDA_LLADDR)
++	    {
++	      mac = RTA_DATA(rta);
++	      maclen = RTA_PAYLOAD(rta);
++	    }
++	  rta = RTA_NEXT(rta, len);
++	}
++
++      now = dnsmasq_time();
++      if (addr && mac && lease_observe_mac6(addr, neigh->ndm_ifindex, mac, maclen, now))
++	queue_event(EVENT_ALARM);
++    }
++#endif
+   return state;
+ }
+ #endif /* HAVE_LINUX_NETWORK */

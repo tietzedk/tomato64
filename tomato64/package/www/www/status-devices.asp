@@ -22,6 +22,169 @@
 
 <script>
 
+/* IPV6-BEGIN */
+var ipv6_neigh = [];
+var ipv6_dhcp = [];
+var ipv6_wan_ifname = '';
+var ipv6_neigh_display = [];
+var ipv6_ra_cache_boot_id = '';
+var ipv6_ra_cache_loaded_boot_id = null;
+// Retain observed SLAAC neighbors after the router's neighbor-cache entry expires.
+var ipv6_ra_cache = null;
+var ipv6_ra_cache_key = 'status_devices_ipv6_ra_cache';
+var ipv6_ra_cache_boot_id_key = 'status_devices_ipv6_ra_cache_boot_id';
+var ipv6_ra_cache_save_time = 0;
+
+function ipv6RaCacheTtl() {
+	var seconds;
+	var hours = parseInt(nvram.ipv6_lease_time, 10);
+	// NDP does not expose a client's privacy-address lifetime; use the configured DHCPv6 lease duration.
+	if (nvram.ipv6_service == 'native-pd') {
+		seconds = parseInt(nvram.ipv6_pd_pltime, 10);
+		if (!isFinite(seconds) || seconds < 120 || seconds > 30 * 24 * 60 * 60)
+			seconds = 120;
+		return seconds * 1000;
+	}
+	if (!isFinite(hours) || hours < 1 || hours > 720)
+		hours = 12;
+	return hours * 60 * 60 * 1000;
+}
+
+function isIPv6Address(ip) {
+	return (typeof ip == 'string') && (ip.indexOf(':') != -1) && /^[0-9a-f:]+$/i.test(ip);
+}
+
+function isIPv6Neighbor(entry) {
+	return Array.isArray(entry) && isIPv6Address(entry[0]) &&
+	       /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(entry[1]) &&
+	       /^[a-z0-9_.-]{1,15}$/i.test(entry[2]);
+}
+
+function buildIPv6NeighborDisplay() {
+	var now = Date.now();
+	var cache, storedBootId, leases = {}, live = {}, display = [], changed = false;
+	var i, a, key, cached, raEnabled = (nvram.ipv6_service != '' && nvram.ipv6_radvd == '1');
+	var cacheTtl = ipv6RaCacheTtl();
+
+	if (!ipv6_ra_cache_boot_id) {
+		ipv6_ra_cache = {};
+		ipv6_ra_cache_loaded_boot_id = null;
+		try {
+			window.localStorage.removeItem(ipv6_ra_cache_key);
+			window.localStorage.removeItem(ipv6_ra_cache_boot_id_key);
+		}
+		catch (ex) {
+			if (window.console && console.warn)
+				console.warn('status-devices: unable to clear cached IPv6 neighbors without a router boot ID', ex);
+		}
+	}
+	else if (ipv6_ra_cache_loaded_boot_id != ipv6_ra_cache_boot_id) {
+		ipv6_ra_cache = {};
+		try {
+			storedBootId = window.localStorage.getItem(ipv6_ra_cache_boot_id_key);
+			if (storedBootId == ipv6_ra_cache_boot_id) {
+				cache = window.localStorage.getItem(ipv6_ra_cache_key);
+				if (cache)
+					ipv6_ra_cache = JSON.parse(cache);
+				if (!ipv6_ra_cache || (typeof ipv6_ra_cache != 'object') || Array.isArray(ipv6_ra_cache))
+					ipv6_ra_cache = {};
+			}
+			else {
+				window.localStorage.removeItem(ipv6_ra_cache_key);
+				changed = true;
+			}
+			window.localStorage.setItem(ipv6_ra_cache_boot_id_key, ipv6_ra_cache_boot_id);
+		}
+		catch (ex) {
+			ipv6_ra_cache = {};
+			changed = true;
+			if (window.console && console.warn)
+				console.warn('status-devices: unable to load cached IPv6 neighbors', ex);
+		}
+		ipv6_ra_cache_loaded_boot_id = ipv6_ra_cache_boot_id;
+	}
+
+	for (i = 0; i < ipv6_dhcp.length; ++i) {
+		if (Array.isArray(ipv6_dhcp[i]) && isIPv6Address(ipv6_dhcp[i][0]))
+			leases[ipv6_dhcp[i][0]] = 1;
+	}
+
+	if (!raEnabled && Object.keys(ipv6_ra_cache).length) {
+		ipv6_ra_cache = {};
+		changed = true;
+	}
+
+	for (i = 0; i < ipv6_neigh.length; ++i) {
+		a = ipv6_neigh[i];
+		if (!isIPv6Neighbor(a))
+			continue;
+
+		key = a[2] + '|' + a[0];
+		live[key] = 1;
+		// Prefer a lease match; other neighbors on RA-enabled LANs are treated as SLAAC.
+		if (leases[a[0]]) {
+			if (ipv6_ra_cache[key]) {
+				delete ipv6_ra_cache[key];
+				changed = true;
+			}
+			display.push({ entry: a, type: 'DHCP', lastSeen: now, active: true });
+		}
+		else if (raEnabled && a[2].indexOf('br') == 0 && a[2] != ipv6_wan_ifname) {
+			cached = ipv6_ra_cache[key];
+			if (!cached || !isIPv6Neighbor(cached.entry) || !isFinite(cached.lastSeen) ||
+			    now - cached.lastSeen >= 60000 ||
+			    cached.entry[1] != a[1] || cached.entry[3] != a[3]) {
+				ipv6_ra_cache[key] = { entry: a, lastSeen: now };
+				changed = true;
+			}
+			display.push({ entry: a, type: 'RA', lastSeen: now, active: true });
+		}
+		else
+			display.push({ entry: a, type: '', lastSeen: now, active: true });
+	}
+
+	for (key in ipv6_ra_cache) {
+		cached = ipv6_ra_cache[key];
+		if (!Object.prototype.hasOwnProperty.call(ipv6_ra_cache, key))
+			continue;
+		if (!cached || !isIPv6Neighbor(cached.entry) || cached.entry[2] == ipv6_wan_ifname ||
+		    !isFinite(cached.lastSeen) ||
+		    now - cached.lastSeen >= cacheTtl || leases[cached.entry[0]]) {
+			delete ipv6_ra_cache[key];
+			changed = true;
+			continue;
+		}
+		if (!live[key])
+			display.push({ entry: cached.entry, type: 'RA', lastSeen: cached.lastSeen, active: false });
+	}
+
+	if (ipv6_ra_cache_boot_id && (changed || now - ipv6_ra_cache_save_time >= 60000)) {
+		try {
+			window.localStorage.setItem(ipv6_ra_cache_key, JSON.stringify(ipv6_ra_cache));
+			ipv6_ra_cache_save_time = now;
+		}
+		catch (ex) {
+			if (window.console && console.warn)
+				console.warn('status-devices: unable to save cached IPv6 neighbors', ex);
+			ipv6_ra_cache_save_time = now;
+		}
+	}
+
+	return display;
+}
+
+function ipv6AgeText(timestamp) {
+	var seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+	if (seconds < 60)
+		return seconds + ' seconds';
+	if (seconds < 3600)
+		return Math.floor(seconds / 60) + ' minutes';
+	if (seconds < 86400)
+		return Math.floor(seconds / 3600) + ' hours';
+	return Math.floor(seconds / 86400) + ' days';
+}
+/* IPV6-END */
+
 //	<% jsdefaults(); %>
 //	<% devlist(); %>
 //	<% lanip(1); %>
@@ -48,17 +211,29 @@ var ref = new TomatoRefresh('update.cgi', 'exec=devlist', 5, 'status_devices_ref
 
 ref.refresh = function(text) {
 	try {
-		var data = decodeData(text, 'a:arplist a:wlnoise a:wldev o:nvram a:dhcpd_lease', /^gc_time$/);
+		var required = 'a:arplist a:wlnoise a:wldev o:nvram a:dhcpd_lease';
+/* IPV6-BEGIN */
+		required += ' a:ipv6_neigh a:ipv6_dhcp s:ipv6_wan_ifname s:ipv6_ra_cache_boot_id';
+/* IPV6-END */
+		var data = decodeData(text, required, /^gc_time$/);
 		arplist = data.arplist;
 		wlnoise = data.wlnoise;
 		wldev = data.wldev;
 		nvram = data.nvram;
 		dhcpd_lease = data.dhcpd_lease;
+/* IPV6-BEGIN */
+		ipv6_neigh = data.ipv6_neigh;
+		ipv6_dhcp = data.ipv6_dhcp;
+		ipv6_wan_ifname = data.ipv6_wan_ifname;
+		ipv6_ra_cache_boot_id = data.ipv6_ra_cache_boot_id;
+/* IPV6-END */
 /* DISCOVERY-BEGIN */
 		if (typeof data.gc_time == 'number') gc_time = data.gc_time;
 /* DISCOVERY-END */
 	}
 	catch (ex) {
+		if (window.console && console.warn)
+			console.warn('status-devices: unable to decode device list', ex);
 		return;
 	}
 
@@ -89,11 +264,12 @@ dg.setup = function() {
 
 dg.populate = function() {
 	var i, j, k, l;
-	var a, b, c, e, f;
+	var a, b, c, e, f, ip_display;
 	var mode = '', wan_gw, found_last, is_wds = 0;
 
 /* IPV6-BEGIN */
-	var i2, e2;
+	var i2, e2, ipv6_entry, leaseMac, liveMac;
+	ipv6_neigh_display = buildIPv6NeighborDisplay();
 /* IPV6-END */
 
 	list = [];
@@ -222,7 +398,7 @@ dg.populate = function() {
 		e = list[i];
 		for (i2 = list.length - 1; i2 >= 0; --i2) {
 			e2 = list[i2];
-			if ((e.mac == e2.mac) && (e.ip != e2.ip) && (e.mode != 'wds') && (e2.mode != 'wds')) { /* match mac, and do not touch wds device */
+			if ((e.mac != mac_null) && (e.mac == e2.mac) && (e.ip != e2.ip) && (e.mode != 'wds') && (e2.mode != 'wds')) { /* match mac, and do not touch wds device */
 
 				/* sync infos but check first */
 				if ((e.mode != '') && (e2.mode == ''))
@@ -278,7 +454,7 @@ dg.populate = function() {
 	}
 /* IPV6-END */
 
-	/* [ "IP", "MAC", "br0/wwan0", "name" ] (Note: need to catch IPv6 devices later) */
+	/* [ "IPv4", "MAC", "interface", "name" ] */
 	for (i = arplist.length - 1; i >= 0; --i) {
 		a = arplist[i];
 		if ((e = get(a[1], a[0])) != null) {
@@ -290,6 +466,55 @@ dg.populate = function() {
 				e.name = a[3];
 		}
 	}
+
+/* IPV6-BEGIN */
+	/* [ "IPv6", "MAC", "hostname", "lease", "MAC status" ] */
+	for (i = ipv6_dhcp.length - 1; i >= 0; --i) {
+		a = ipv6_dhcp[i];
+		if (!Array.isArray(a) || a.length < 4 || !isIPv6Address(a[0]))
+			continue;
+		leaseMac = a[1] || mac_null;
+		liveMac = '';
+		for (j = 0; j < ipv6_neigh_display.length; ++j) {
+			ipv6_entry = ipv6_neigh_display[j];
+			if (!ipv6_entry.active || ipv6_entry.type != 'DHCP' || ipv6_entry.entry[0] != a[0])
+				continue;
+			if (liveMac && liveMac != ipv6_entry.entry[1]) {
+				liveMac = '';
+				break;
+			}
+			liveMac = ipv6_entry.entry[1];
+		}
+		e = get(liveMac || leaseMac, a[0]);
+		e.ipv6Type = 'DHCP';
+		e.macObserved = (!liveMac && a[4] == 'observed' && e.mac != mac_null);
+		if (e.name == '')
+			e.name = a[2];
+		if (a[3] != '') {
+			e.lease = '<small>'+escapeHTML(''+a[3])+'<\/small>';
+			e.leaseSeconds = parseLeaseTime(a[3]);
+		}
+	}
+
+	for (i = ipv6_neigh_display.length - 1; i >= 0; --i) {
+		ipv6_entry = ipv6_neigh_display[i];
+		a = ipv6_entry.entry;
+		if ((e = get(a[1], a[0])) != null) {
+			if (e.ifname == '')
+				e.ifname = a[2];
+
+			e.bridge = a[2];
+			if (e.name == '')
+				e.name = a[3];
+			if (ipv6_entry.type != '')
+				e.ipv6Type = ipv6_entry.type;
+			if (ipv6_entry.type == 'DHCP' && ipv6_entry.active)
+				e.macObserved = false;
+			if (!ipv6_entry.active && ipv6_entry.lastSeen != null && e.lease == '')
+				e.lease = '<small>Last seen '+escapeHTML(ipv6AgeText(ipv6_entry.lastSeen))+' ago<\/small>';
+		}
+	}
+/* IPV6-END */
 
 	/* [ "MAC", "IP", "name", "BoundTo" ] */
 	var dhcpd_static = nvram.dhcpd_static.split('>');
@@ -388,6 +613,12 @@ dg.populate = function() {
 				break;
 			}
 		}
+/* IPV6-BEGIN */
+		if (ipv6_wan_ifname && e.ifname == ipv6_wan_ifname && isIPv6Address(e.ip)) {
+			e.wan = 'WAN0 ';
+			e.proto = nvram.wan_proto;
+		}
+/* IPV6-END */
 	}
 
 /* IPV6-BEGIN */
@@ -396,7 +627,7 @@ dg.populate = function() {
 		e = list[i];
 		for (i2 = list.length - 1; i2 >= 0; --i2) {
 			e2 = list[i2];
-			if ((e.mac == e2.mac) && (e.ip != e2.ip) && (e.mode != 'wds') && (e2.mode != 'wds')) { /* match mac, and do not touch wds device */
+			if ((e.mac != mac_null) && (e.mac == e2.mac) && (e.ip != e2.ip) && (e.mode != 'wds') && (e2.mode != 'wds')) { /* match mac, and do not touch wds device */
 
 				/* sync infos but check first */
 				if ((e.ifname != '') && (e2.ifname == ''))
@@ -431,11 +662,13 @@ dg.populate = function() {
 	for (i = list.length - 1; i >= 0; --i) {
 		e = list[i];
 
-		if ((e.mac.match(/^([0-9A-Fa-f]{2}):([0-9A-Fa-f]{2}):([0-9A-Fa-f]{2})/)) && e.proto != 'pppoe' && e.proto != 'pptp' && e.proto != 'l2tp') {
+		if ((e.mac != mac_null) && (e.mac.match(/^([0-9A-Fa-f]{2}):([0-9A-Fa-f]{2}):([0-9A-Fa-f]{2})/)) && e.proto != 'pppoe' && e.proto != 'pptp' && e.proto != 'l2tp') {
 			b = e.mac;
 /* OUI-BEGIN */
 			b = '<a href="javascript:searchOUI(\''+RegExp.$1+'-'+RegExp.$2+'-'+RegExp.$3+'\','+i+')" title="OUI Search">'+e.mac+'<\/a><div style="display:none" id="gW_'+i+'">&nbsp; <img src="spin.svg" alt="" style="vertical-align:middle"><\/div>';
 /* OUI-END */
+			if (e.macObserved)
+				b += '<br><small>Last observed<\/small>';
 			b += '<br><small class="pics">'+
 			    '<a href="javascript:addStatic('+i+')" title="DHCP Reservation">[DR]<\/a> '+
 			    '<a href="javascript:addbwlimit('+i+')" title="BW Limiter">[BWL]<\/a> '+
@@ -526,12 +759,21 @@ dg.populate = function() {
 			}
 		}
 		if (e.rssi == 1) {
-			if (e.mac.match(/^([0-9A-Fa-f]{2}):([0-9A-Fa-f]{2}):([0-9A-Fa-f]{2})/))
+			if (e.mac != mac_null && e.mac.match(/^([0-9A-Fa-f]{2}):([0-9A-Fa-f]{2}):([0-9A-Fa-f]{2})/))
 				f = '<a href="javascript:wake('+i+')" class="status_devices"><span class="dissvg"'+c+' title="Click to wake up">&nbsp;<\/span><\/a>';
 			else
 				f = '<span class="dissvg"'+c+' title="Disconnected">&nbsp;<\/span>';
 
 			e.media = 5;
+		}
+
+		if (e.macObserved) {
+			a = '';
+			f = '<span title="MAC last observed; connection state unknown">?<\/span>';
+			e.media = 5;
+			e.rssi = '';
+			e.qual = -1;
+			e.txrx = '';
 		}
 
 		var showWanEntriesNum = Number(show_wan_entries);
@@ -541,10 +783,11 @@ dg.populate = function() {
 			showWanEntriesNum === 1 ||		/* 1 (Show ALL WANs/non-WANs): Always show */
 			(showWanEntriesNum === 2 && isWan)	/* 2 (Show ONLY WANs): Show if it IS a WAN */
 		) {
+			ip_display = e.ipv6Type ? '<small>'+e.ipv6Type+':<\/small> '+escapeHTML(''+e.ip) : e.ip;
 			this.insert(-1, e, [ a,
 			                     '<div id="media_'+i+'">'+f+'<\/div>',
 			                     b,
-			                     (e.mode === 'wds' ? '' : e.ip),
+			                     (e.mode === 'wds' ? '' : ip_display),
 			                     (e.nameHTML ? e.name : escapeHTML(''+e.name)),
 			                     (e.rssi < 0 ? e.rssi+' <small>dBm<\/small>' : ''),
 			                     (e.qual < 0 ? '' : '<small>'+e.qual+'<\/small> <img src="bar'+Math.min(Math.max(Math.floor(e.qual / 12), 1), 6)+'.gif" id="bar_'+i+'" alt="">'),
@@ -631,10 +874,12 @@ function find(mac, ip) {
 }
 
 function get(mac, ip) {
-	var e, i;
+	var e;
 
 	mac = mac.toUpperCase();
 	if ((e = find(mac, ip)) != null) {
+		if (e.mac == mac_null && mac != mac_null)
+			e.mac = mac;
 		if (ip)
 			e.ip = ip;
 
@@ -659,7 +904,8 @@ function get(mac, ip) {
 		lan: '',
 		wan: '',
 		proto: '',
-		media: ''
+		media: '',
+		macObserved: false
 	};
 	list.push(e);
 
@@ -929,6 +1175,9 @@ function init() {
 	<li>Clicking on the remaining lease time lets you terminate that lease, and if it is wireless connected it will also de-authenticate it. Use with care.</li>
 <!-- TOMATO64-BEGIN -->
 	<li>A wireless icon drawn inverted marks a device the router itself is connected to: the upstream access point of a Client or Wireless Ethernet Bridge interface, or a peer of an 802.11s Mesh Point.</li>
+<!-- IPV6-BEGIN -->
+	<li>For DHCPv6 leases, "Last observed" identifies a previously seen MAC address; it does not mean the device is currently connected.</li>
+<!-- IPV6-END -->
 <!-- TOMATO64-END -->
 </ul>
 <!-- DISCOVERY-BEGIN -->

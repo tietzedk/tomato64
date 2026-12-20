@@ -189,7 +189,7 @@
  	      inet_ntop(AF_INET6, &lease->addr6, daemon->addrbuff, ADDRSTRLEN);
  	 
  	      ourprintf(&err, "%s%u %s ", (lease->flags & LEASE_TA) ? "T" : "",
-@@ -1343,4 +1364,67 @@
+@@ -1343,4 +1364,75 @@
  }
  #endif
  
@@ -220,7 +220,7 @@
 +  /* dump the leases file */
 +  if ((f = fopen("/var/tmp/dhcp/leases.!", "w")) != NULL) {
 +    for (lease = leases; lease; lease = lease->next) {
-+	if (lease->hwaddr_type == ARPHRD_ETHER) {
++	if (lease->hwaddr_type == ARPHRD_ETHER && lease->hwaddr_len == 6) {
 +#ifdef HAVE_DHCP6 /* only dump dhcpv6 if we have it */
 +	  if (lease->flags & (LEASE_TA | LEASE_NA))
 +	    inet_ntop(AF_INET6, &lease->addr6, buf, ADDRSTRLEN);
@@ -234,6 +234,14 @@
 +	              buf,
 +	              ((lease->hostname) && (strlen(lease->hostname) > 0)) ? lease->hostname : "*");
 +	}
++#ifdef HAVE_DHCP6
++	else if (lease->flags & (LEASE_TA | LEASE_NA)) {
++	  inet_ntop(AF_INET6, &lease->addr6, buf, ADDRSTRLEN);
++	  fprintf(f, "%lu 00:00:00:00:00:00 %s %s\n",
++	          (lease->expires == 0) ? 0UL : (unsigned long)(lease->expires - now),
++	          buf, ((lease->hostname) && (strlen(lease->hostname) > 0)) ? lease->hostname : "*");
++	}
++#endif
 +    }
 +    fclose(f);
 +    rename("/var/tmp/dhcp/leases.!", "/var/tmp/dhcp/leases");
