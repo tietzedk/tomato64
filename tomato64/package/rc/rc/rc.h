@@ -338,6 +338,7 @@ extern void stop_fan(void);
 extern void start_bridger(void);
 extern void stop_bridger(void);
 #endif /* TOMATO64_HAS_BRIDGER */
+
 /* bonding.c */
 extern void start_bonding(void);
 extern void stop_bonding(void);
