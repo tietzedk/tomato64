@@ -2257,6 +2257,8 @@ struct nvram_tuple router_defaults[] = {
 	{ "lan_ifnames_vlan",		"vlan1"				},
 
 	{ "boardflags",			"0x0100"			},
+	{ "vlan0desc",			"WAN"				},
+	{ "vlan1desc",			"LAN"				},
 #ifndef TOMATO64_BE14000
 	{ "vlan0ports",			"0 9"				},
 #else

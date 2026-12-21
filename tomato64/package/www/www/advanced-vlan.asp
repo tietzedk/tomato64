@@ -41,7 +41,7 @@ wl_ifaces=[];
 /* TOMATO64-SKIP-END */
 /* TOMATO64-BEGIN */
 
-//	<% nvram ("t_model_name,nics,vlan0ports,vlan1ports,vlan2ports,vlan3ports,vlan4ports,vlan5ports,vlan6ports,vlan7ports,vlan8ports,vlan9ports,vlan10ports,vlan11ports,vlan12ports,vlan13ports,vlan14ports,vlan15ports,vlan0hwname,vlan1hwname,vlan2hwname,vlan3hwname,vlan4hwname,vlan5hwname,vlan6hwname,vlan7hwname,vlan8hwname,vlan9hwname,vlan10hwname,vlan11hwname,vlan12hwname,vlan13hwname,vlan14hwname,vlan15hwname,wan_ifnameX,wan_ifnameX_vlan,manual_boot_nv,boardtype,boardflags,lan_ifname,lan_ifnames,lan_ifnames_vlan,bond_list,bond_portgroups,vlan0vid,vlan1vid,vlan2vid,vlan3vid,vlan4vid,vlan5vid,vlan6vid,vlan7vid,vlan8vid,vlan9vid,vlan10vid,vlan11vid,vlan12vid,vlan13vid,vlan14vid,vlan15vid,model,wl_ssid,wl_radio,wl_net_mode,wl_nband");%>
+//	<% nvram ("t_model_name,nics,vlan0ports,vlan1ports,vlan2ports,vlan3ports,vlan4ports,vlan5ports,vlan6ports,vlan7ports,vlan8ports,vlan9ports,vlan10ports,vlan11ports,vlan12ports,vlan13ports,vlan14ports,vlan15ports,vlan0hwname,vlan1hwname,vlan2hwname,vlan3hwname,vlan4hwname,vlan5hwname,vlan6hwname,vlan7hwname,vlan8hwname,vlan9hwname,vlan10hwname,vlan11hwname,vlan12hwname,vlan13hwname,vlan14hwname,vlan15hwname,wan_ifnameX,wan_ifnameX_vlan,manual_boot_nv,boardtype,boardflags,lan_ifname,lan_ifnames,lan_ifnames_vlan,bond_list,bond_portgroups,vlan0vid,vlan1vid,vlan2vid,vlan3vid,vlan4vid,vlan5vid,vlan6vid,vlan7vid,vlan8vid,vlan9vid,vlan10vid,vlan11vid,vlan12vid,vlan13vid,vlan14vid,vlan15vid,vlan0desc,vlan1desc,vlan2desc,vlan3desc,vlan4desc,vlan5desc,vlan6desc,vlan7desc,vlan8desc,vlan9desc,vlan10desc,vlan11desc,vlan12desc,vlan13desc,vlan14desc,vlan15desc,model,wl_ssid,wl_radio,wl_net_mode,wl_nband");%>
 /* TOMATO64-END */
 
 var cprefix = 'advanced_vlan';
@@ -495,6 +495,9 @@ var COL_MAP = 1;
 var COL_P0  = 2;
 var COL_VID_DEF = COL_P0 + MAX_PORT_ID + 1;
 var COL_BRI = COL_VID_DEF + 1;
+/* TOMATO64-BEGIN */
+var COL_DESC = COL_BRI + 1;
+/* TOMATO64-END */
 var COL_PN = [];
 
 for (var i = 0; i <= MAX_PORT_ID; ++i) {
@@ -547,6 +550,9 @@ if (port_vlan_supported) {
 
 		cols.push({ type: 'select', options: vlanBridgeOptions, prefix: '<div class="centered">', suffix: '<\/div>' });
 
+/* TOMATO64-BEGIN */
+		cols.push({ type: 'text', maxlen: 64 });
+/* TOMATO64-END */
 		this.init('vlan-grid', 'sort', VLAN_COUNT, cols);
 
 /* TOMATO64-SKIP-BEGIN */
@@ -579,7 +585,7 @@ if (port_vlan_supported) {
 /* TOMATO64-BONDING-END */
 			headers.push('<div id="vport_'+i+'"><img src="eth_off.gif" id="eth_off_'+(i+1)+'" alt=""><\/div>'+label);
 		}
-		headers.push('Native<br>VLAN', 'Bridge');
+		headers.push('Native<br>VLAN', 'Bridge', 'Description');
 		this.headerSet(headers);
 /* TOMATO64-END */
 
@@ -721,6 +727,9 @@ REMOVE-END */
 
 					row.push((((nvram['vlan'+i+'ports']).indexOf('*') != -1) ? '1' : '0'));
 					row.push((bridged[i] != null) ? bridged[i] : '1');
+/* TOMATO64-BEGIN */
+					row.push(nvram['vlan'+i+'desc'] || '');
+/* TOMATO64-END */
 					vlg.insertData(-1, row);
 				}
 			}
@@ -766,6 +775,15 @@ REMOVE-END */
 
 		if (!v_range(f[COL_MAP], quiet, 0, 4094))
 			valid = 0;
+
+/* TOMATO64-BEGIN */
+		if (new TextEncoder().encode(f[COL_DESC].value).length > 64) {
+			ferror.set(f[COL_DESC], 'Description must be at most 64 UTF-8 bytes', quiet);
+			valid = 0;
+		}
+		else
+			ferror.clear(f[COL_DESC]);
+/* TOMATO64-END */
 
 		/* enforce trunk VLAN rules */
 		function enforcePortState(col) {
@@ -950,6 +968,9 @@ REMOVE-END */
 			(data[COL_VID_DEF].toString() != '0') ? '🌑' : '',
 			vlanBridgeNames[data[COL_BRI]] || ''
 		);
+/* TOMATO64-BEGIN */
+		view.push(escapeHTML(data[COL_DESC]));
+/* TOMATO64-END */
 		return view;
 	}
 
@@ -959,6 +980,9 @@ REMOVE-END */
 			values.push(data[portCol(i)]);
 
 		values.push((data[COL_VID_DEF] != 0) ? 1 : 0, data[COL_BRI]);
+/* TOMATO64-BEGIN */
+		values.push(data[COL_DESC]);
+/* TOMATO64-END */
 		return values;
 	}
 
@@ -969,6 +993,9 @@ REMOVE-END */
 			data.push(parseInt(f[portCol(i)].value, 10) || 0);
 
 		data.push(f[COL_VID_DEF].checked ? 1 : 0, f[COL_BRI].value);
+/* TOMATO64-BEGIN */
+		data.push(f[COL_DESC].value);
+/* TOMATO64-END */
 		return data;
 	}
 
@@ -1084,6 +1111,9 @@ REMOVE-END */
 			f[COL_VID_DEF].disabled = 1;
 
 		f[COL_BRI].selectedIndex = 0;
+/* TOMATO64-BEGIN */
+		f[COL_DESC].value = '';
+/* TOMATO64-END */
 		ferror.clearAll(fields.getAll(this.newEditor));
 	}
 }
@@ -1170,6 +1200,9 @@ function save() {
 		fom['vlan'+i+'ports'].value = '';
 		fom['vlan'+i+'hwname'].value = '';
 		fom['vlan'+i+'vid'].value = '';
+/* TOMATO64-BEGIN */
+		fom['vlan'+i+'desc'].value = '';
+/* TOMATO64-END */
 	}
 
 	for (i = 0; i <= MAX_BRIDGE_ID; ++i)
@@ -1228,6 +1261,9 @@ function save() {
 /* TOMATO64-SKIP-END */
 
 		fom['vlan'+d[i][COL_VID]+'vid'].value = ((d[i][COL_MAP].toString() != '') && (d[i][COL_MAP].toString() != '0')) ? d[i][COL_MAP] : '';
+/* TOMATO64-BEGIN */
+		fom['vlan'+d[i][COL_VID]+'desc'].value = d[i][COL_DESC];
+/* TOMATO64-END */
 
 		var bridge = parseInt(d[i][COL_BRI], 10);
 /* TOMATO64-SKIP-BEGIN */
@@ -1459,6 +1495,9 @@ for (var i = 0; i <= MAX_VLAN_ID; ++i) {
 	W('<input type="hidden" name="vlan'+i+'ports">');
 	W('<input type="hidden" name="vlan'+i+'hwname">');
 	W('<input type="hidden" name="vlan'+i+'vid">');
+/* TOMATO64-BEGIN */
+	W('<input type="hidden" name="vlan'+i+'desc">');
+/* TOMATO64-END */
 }
 
 for (var i = 0; i < MAXWAN_NUM; ++i) {
@@ -1580,6 +1619,9 @@ for (var i = 0; i <= MAX_BRIDGE_ID; ++i)
 			<li><b>Native VLAN</b>: Default VLAN for untagged ingress frames = 🌑</li>
 /* TOMATO64-SKIP-END */
 			<li><b>Bridge</b>: One VLAN per bridge. WAN bridge (logical) ≠ WAN port (physical)</li>
+/* TOMATO64-BEGIN */
+			<li><b>Description</b>: Optional label for this VLAN, up to 64 UTF-8 bytes. VLAN 0 and VLAN 1 default to WAN and LAN. Labels are editable and do not change automatically with the bridge or affect network configuration.</li>
+/* TOMATO64-END */
 		</ul>
 		<br>
 <!-- RTNPLUS-NO-BEGIN -->
