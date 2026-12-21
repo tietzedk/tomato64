@@ -5,6 +5,36 @@ set -x
 
 . /usr/sbin/nvram_ops
 
+usb_net_bindings=$(NG usb_net_bindings)
+if [ -n "$usb_net_bindings" ]; then
+    : > /tmp/usb-net-bind-rpi4
+    usb-net-bind apply "$usb_net_bindings"
+
+    for path in /sys/class/net/eth[0-9]*; do
+        [ -e "$path/address" ] && [ -e "$path/device" ] || continue
+        name=${path##*/}
+        case "${name#eth}" in *[!0-9]*|'') continue ;; esac
+        mac=$(NG "${name}macaddr")
+        if [ -z "$mac" ]; then
+            mac=$(tr '[:lower:]' '[:upper:]' < "$path/address")
+            NS "${name}macaddr=$mac"
+        fi
+        ip link set dev "$name" address "$mac"
+    done
+    if [ "$(NG set_macs)" = 0 ] || [ -z "$(NG set_macs)" ]; then
+        NS set_macs=1
+    fi
+    for name in wan_hwaddr wan_mac; do
+        if [ -z "$(NG "$name")" ] && [ -r /sys/class/net/eth0/address ]; then
+            NS "$name=$(tr '[:lower:]' '[:upper:]' < /sys/class/net/eth0/address)"
+        fi
+    done
+    if [ -z "$(NG lan_hwaddr)" ] && [ -e /sys/class/net/eth1/device ]; then
+        NS "lan_hwaddr=$(tr '[:lower:]' '[:upper:]' < /sys/class/net/eth1/address)"
+    fi
+    exit 0
+fi
+
 macs_present=0
 while [ -e /sys/class/net/eth${macs_present}/address ];
 do

@@ -14,6 +14,31 @@
 | **Raspberry Pi** | Raspberry Pi 4 Model B |
 | **Generic ARM64** | ARM64 UEFI (QEMU/Proxmox VM or UEFI hardware) |
 
+## Raspberry Pi USB network bindings
+
+Optional boot-time bindings keep USB Ethernet adapters on fixed `ethN` names
+when USB ports change. Connect the adapters and run `usb-net-bind list` on the
+router. Copy each unique USB identity from the output, for example:
+
+```sh
+nvram set 'usb_net_bindings=eth1=usb:0bda:8153:00:SERIAL_A eth2=usb:0bda:8153:00:SERIAL_B'
+nvram commit
+reboot
+```
+
+`eth0` is reserved for the Pi's built-in interface. For an adapter without a
+unique USB serial, use `mac:00:11:22:33:44:55` instead, but only with a unique,
+stable factory MAC. Verify it independently: the displayed MAC may be unavailable
+after Tomato64 changes an interface's address. Identical serials and MACs cannot
+identify individual adapters. These bindings are applied on boot, not hot-plug.
+When enabled, they replace Raspberry Pi `iftab`-based interface renaming.
+
+Missing or ambiguous adapters get disconnected placeholders, protecting their
+names while other interfaces start. An invalid configuration or an unresolvable
+rename disables networking; recover from the local console with
+`nvram unset usb_net_bindings`, `nvram commit`, and `reboot`. Binding failures
+are reported in the boot console and system log.
+
 ## Building
 
 To build Tomato64 use Debian 12 or 13 and run:

@@ -27,7 +27,8 @@ if [ "$(NG set_macs)" == "0" ]; then
 	NS set_macs=1
 fi
 
-if [ "$(NG et0macaddr)" == "" ]; then
+if [ "$(NG et0macaddr)" == "" ] &&
+   { [ ! -f /tmp/usb-net-bind-rpi4 ] || [ -e /sys/class/net/eth1/device ]; }; then
 	NS et0macaddr=`ifconfig eth1 | grep -o -E ..:..:..:..:..:..`
 fi
 

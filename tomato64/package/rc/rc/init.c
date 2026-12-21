@@ -10694,6 +10694,10 @@ static int nvram_var_count(void)
 }
 #endif /* TOMATO64 */
 
+#ifdef TOMATO64_RPI4
+static int usb_net_binding_failed;
+#endif
+
 static void sysinit(void)
 {
 	static int noconsole = 0;
@@ -10923,7 +10927,8 @@ static void sysinit(void)
 	eval("set_devs_bpir3mini");
 #endif /* TOMATO64_BPIR3MINI */
 #ifdef TOMATO64_RPI4
-	eval("set_devs_rpi4");
+	if (eval("set_devs_rpi4") != 0 && *nvram_safe_get("usb_net_bindings"))
+		usb_net_binding_failed = 1;
 #endif /* TOMATO64_RPI4 */
 #ifdef TOMATO64_R6S
 	eval("set_devs_r6s");
@@ -10946,7 +10951,10 @@ static void sysinit(void)
 #ifdef TOMATO64_BCM53XX
 	eval("set_devs_bcm53xx");
 #endif /* TOMATO64_BCM53XX */
-	eval("set_devs");
+#ifdef TOMATO64_RPI4
+	if (!*nvram_safe_get("usb_net_bindings"))
+#endif
+		eval("set_devs");
 
 #ifdef TOMATO64_WIFI
 	eval("wlconfig");
@@ -11276,6 +11284,13 @@ int init_main(int argc, char *argv[])
 		case SIGUSR2: /* START */
 			stop_syslog();
 			start_syslog();
+
+#ifdef TOMATO64_RPI4
+			if (usb_net_binding_failed) {
+				logmsg(LOG_ERR, "USB network binding failed; networking disabled until reboot");
+				break;
+			}
+#endif
 
 #ifndef TOMATO64
 #ifndef TCONFIG_BCMARM
