@@ -128,6 +128,7 @@ void start_sshd(void)
 	if (serialize_restart("dropbear", 1))
 		return;
 
+	watchdog_track("dropbear", 1);
 	mkdir(telsshdir, 0700);
 	mkdir(sshkeysdir, 0700);
 
@@ -167,7 +168,11 @@ void start_sshd(void)
 	ret = _eval(argv, NULL, 0, NULL);
 	if (ret) {
 		logmsg(LOG_ERR, "starting dropbear failed - check configuration ...");
+#ifndef TOMATO64
 		stop_sshd();
+#else
+		/* Existing session processes must survive a failed listener restart. */
+#endif
 	}
 }
 
@@ -176,6 +181,7 @@ void stop_sshd(void)
 	if (serialize_restart("dropbear", 0))
 		return;
 
+	watchdog_track("dropbear", 0);
 	if (pidof("dropbear") > 0)
 		killall_tk_period_wait("dropbear", 50);
 }
@@ -197,6 +203,8 @@ void start_telnetd(void)
 	}
 	else
 		logmsg(LOG_INFO, "telnetd is started");
+
+	watchdog_track("telnetd", 1);
 }
 
 void stop_telnetd(void)
@@ -204,6 +212,7 @@ void stop_telnetd(void)
 	if (serialize_restart("telnetd", 0))
 		return;
 
+	watchdog_track("telnetd", 0);
 	if (pidof("telnetd") > 0) {
 		killall_tk_period_wait("telnetd", 50);
 

@@ -44,6 +44,7 @@ void start_mt7996app(void)
 		return;
 	}
 
+	watchdog_track("mt7996app", 1);
 	if (pidof("mt7996app") > 0)
 		return;
 
@@ -67,6 +68,7 @@ void start_mt7996app(void)
 /* SIGTERM: the daemon writes its history file (if any) before it exits. */
 void stop_mt7996app(void)
 {
+	watchdog_track("mt7996app", 0);
 	if (pidof("mt7996app") > 0) {
 		killall_tk_period_wait("mt7996app", 50);
 		logmsg(LOG_INFO, "mt7996app is stopped");

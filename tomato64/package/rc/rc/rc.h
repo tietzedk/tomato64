@@ -150,6 +150,36 @@ extern void chains_log_detection(void);
 extern void fix_chain_in_drop(void);
 extern int env2nv(char *env, char *nv);
 extern int serialize_restart(char *service, int start);
+#ifdef TOMATO64
+extern void watchdog_track(const char *service, int start);
+extern int watchdog_listener_running(const char *pidfile, const char *name);
+extern const char *watchdog_listener_pidfile(const char *name);
+#ifdef TCONFIG_SAMBASRV
+extern int watchdog_samba_running(void);
+extern void watchdog_start_samba(void);
+#endif
+#ifdef TCONFIG_NGINX
+extern int watchdog_nginx_running(void);
+extern void watchdog_start_nginx(void);
+#endif
+#ifdef TCONFIG_NFS
+extern int watchdog_nfs_running(void);
+extern void watchdog_start_nfs(void);
+#endif
+#ifdef TCONFIG_PPTPD
+extern int watchdog_pptpd_running(void);
+extern void watchdog_start_pptpd(void);
+#endif
+#ifdef TCONFIG_USB
+extern void watchdog_start_printer(void);
+extern void watchdog_start_sd_idle(void);
+#endif
+#ifdef TCONFIG_NOCAT
+extern int watchdog_nocat_running(void);
+#endif
+#else
+#define watchdog_track(service, start) ((void)0)
+#endif
 extern void run_del_firewall_script(const char *infile, char *outfile);
 #if defined(TCONFIG_OPENVPN) || defined(TCONFIG_WIREGUARD)
 #ifdef TCONFIG_IPV6

@@ -204,9 +204,32 @@ static int p9100d_sig(int sig)
 static void remove_usb_prn_module(void)
 {
 	/* only find and kill the printer server we started (port 0) */
+	watchdog_track("p910nd", 0);
 	p9100d_sig(SIGTERM);
 	modprobe_r(USBPRINTER_MOD);
 }
+
+#ifdef TOMATO64
+void watchdog_start_printer(void)
+{
+	if (!nvram_get_int("usb_enable") || !nvram_get_int("usb_printer")) {
+		watchdog_track("p910nd", 0);
+		return;
+	}
+	unlink("/var/run/p9100d.pid");
+	eval("p910nd", nvram_get_int("usb_printer_bidirect") ? "-b" : "",
+	     "-f", "/dev/usb/lp0", "0");
+}
+
+void watchdog_start_sd_idle(void)
+{
+	if (!nvram_get_int("idle_enable")) {
+		watchdog_track("sd-idle", 0);
+		return;
+	}
+	xstart("sd-idle");
+}
+#endif
 
 static void remove_usb_storage_module(void)
 {
@@ -612,6 +635,7 @@ void start_usb(void)
 			modprobe(USBPRINTER_MOD);
 
 			/* start printer server only if not already running */
+			watchdog_track("p910nd", 1);
 			if (p9100d_sig(0) != 0) {
 				eval("p910nd",
 				nvram_get_int("usb_printer_bidirect") ? "-b" : "", /* bidirectional */
@@ -620,8 +644,10 @@ void start_usb(void)
 				);
 			}
 		}
-		if (nvram_get_int("idle_enable") == 1)
+		if (nvram_get_int("idle_enable") == 1) {
+			watchdog_track("sd-idle", 1);
 			xstart("sd-idle");
+		}
 
 #ifdef TCONFIG_UPS
 		if (nvram_get_int("usb_apcupsd") == 1) {
@@ -681,8 +707,10 @@ void stop_usb(void)
 	if (nvram_get_int("remove_modem_modules")) /* let's user decide (may cause kernel panic, at least on MIPS RT-AC */
 		remove_usb_modem_modules();
 
-	if (nvram_get_int("idle_enable") == 0)
+	if (nvram_get_int("idle_enable") == 0) {
+		watchdog_track("sd-idle", 0);
 		killall("sd-idle", SIGTERM);
+	}
 
 	/* only stop storage services if disabled */
 	if ((disabled) || (!nvram_get_int("usb_storage"))) {

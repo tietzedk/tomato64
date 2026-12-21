@@ -120,6 +120,11 @@ void start_ftpd(int force)
 	char *p, *q;
 	char *user, *pass, *rights, *root_dir;
 	int i, ret;
+#ifdef TOMATO64
+	pid_t listener;
+	char pidbuf[32];
+	char *argv[] = { "vsftpd", vsftpd_conf, "-obackground=NO", NULL };
+#endif
 #ifdef TCONFIG_HTTPS
 	char t[32];
 #endif
@@ -131,6 +136,7 @@ void start_ftpd(int force)
 	if (serialize_restart("vsftpd", 1))
 		return;
 
+	watchdog_track("vsftpd", 1);
 	/* only if enabled */
 	if (nvram_get_int("ftp_enable"))
 		add_ftp_defaults(); /* backup: check nvram! */
@@ -347,13 +353,31 @@ void start_ftpd(int force)
 
 	run_ftpd_firewall_script();
 
+#ifdef TOMATO64
+	ret = _eval(argv, NULL, 0, &listener);
+	if (!ret) {
+		snprintf(pidbuf, sizeof(pidbuf), "%d", (int)listener);
+		if (f_write_string("/var/run/vsftpd-listener.pid", pidbuf, 0, 0644) < 0) {
+			logmsg(LOG_ERR, "vsftpd: cannot write listener PID: %s", strerror(errno));
+			kill(listener, SIGTERM);
+			ret = -1;
+		}
+	}
+#else
 	ret = eval("vsftpd", vsftpd_conf);
+#endif
 	if (ret) {
 		logmsg(LOG_ERR, "starting vsftpd failed - check configuration ...");
+#ifndef TOMATO64
 		stop_ftpd();
+#endif
 	}
 	else
+#ifdef TOMATO64
+		logmsg(LOG_INFO, "vsftpd is starting");
+#else
 		logmsg(LOG_INFO, "vsftpd is started");
+#endif
 }
 
 void stop_ftpd(void)
@@ -361,10 +385,14 @@ void stop_ftpd(void)
 	if (serialize_restart("vsftpd", 0))
 		return;
 
+	watchdog_track("vsftpd", 0);
 	if (pidof("vsftpd") > 0) {
 		killall_tk_period_wait("vsftpd", 50);
 		logmsg(LOG_INFO, "vsftpd is stopped");
 	}
+#ifdef TOMATO64
+	unlink("/var/run/vsftpd-listener.pid");
+#endif
 
 	simple_lock("firewall");
 	run_del_firewall_script(vsftpd_fw_script, vsftpd_fw_del_script);

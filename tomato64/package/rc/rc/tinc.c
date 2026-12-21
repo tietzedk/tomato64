@@ -154,6 +154,7 @@ void start_tinc(int force)
 	if (serialize_restart("tincd", 1))
 		return;
 
+	watchdog_track("tincd", 1);
 	if (!str_isalnum_extra(nvram_safe_get("tinc_name"), "_", 1, 0)) {
 		logmsg(LOG_ERR, "Tinc: invalid local host name");
 		return;
@@ -333,6 +334,7 @@ void start_tinc(int force)
 	if (ret) {
 		logmsg(LOG_ERR, "starting tincd failed - check configuration ...");
 		stop_tinc();
+		watchdog_track("tincd", 1);
 	}
 	else {
 		logmsg(LOG_INFO, "tincd started");
@@ -345,6 +347,7 @@ void stop_tinc(void)
 	if (serialize_restart("tincd", 0))
 		return;
 
+	watchdog_track("tincd", 0);
 	eval("cru", "d", "CheckTincDaemon");
 
 	if (pidof("tincd") > 0)

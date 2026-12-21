@@ -45,6 +45,7 @@ void start_bridger(void)
 		return;
 	}
 
+	watchdog_track("bridger", 1);
 	if (pidof("bridger") > 0)
 		return;
 
@@ -61,6 +62,7 @@ void start_bridger(void)
 
 void stop_bridger(void)
 {
+	watchdog_track("bridger", 0);
 	if (pidof("bridger") > 0)
 		killall_tk_period_wait("bridger", 50);
 }

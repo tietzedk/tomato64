@@ -62,6 +62,7 @@ void start_nfs(void)
 		stop_nfs();
 	}
 
+	watchdog_track("nfs", 1);
 	/* create directories/files */
 #ifndef TOMATO64
 	mkdir_if_none("/var/lib");
@@ -170,6 +171,7 @@ void stop_nfs(void)
 	if (serialize_restart("nfsd", 0))
 		return;
 
+	watchdog_track("nfs", 0);
 	if ((pidof("mountd") > 0) || (pidof("nfsd") > 0) || (pidof("statd") > 0)) {
 		eval("/usr/sbin/exportfs", "-ua");
 		killall_tk_period_wait("mountd", 50);
@@ -189,3 +191,39 @@ void stop_nfs(void)
 		syslog(LOG_INFO, "NFS Server is stopped");
 	}
 }
+
+#ifdef TOMATO64
+int watchdog_nfs_running(void)
+{
+	return pidof("nfsd") > 0 && pidof("mountd") > 0 &&
+	       pidof("statd") > 0 && pidof("rpcbind") > 0;
+}
+
+void watchdog_start_nfs(void)
+{
+	char numthreads[12];
+	int threads = nvram_get_int("nfsd_threads");
+
+	if (pidof("nfsd") <= 0) {
+		stop_nfs();
+		start_nfs();
+		return;
+	}
+
+	snprintf(numthreads, sizeof(numthreads), "%d", threads ? : 2);
+	if (pidof("rpcbind") <= 0 && eval("/usr/sbin/rpcbind"))
+		logmsg(LOG_ERR, "nfs watchdog: starting rpcbind failed");
+	if (pidof("statd") <= 0 && eval("/usr/sbin/statd"))
+		logmsg(LOG_ERR, "nfs watchdog: starting statd failed");
+	if (pidof("mountd") <= 0) {
+		int ret;
+
+		if (nvram_match("nfs_enable_v2", "1"))
+			ret = eval("/usr/sbin/mountd", "-V", "2", "-t", numthreads);
+		else
+			ret = eval("/usr/sbin/mountd", "-t", numthreads);
+		if (ret)
+			logmsg(LOG_ERR, "nfs watchdog: starting mountd failed");
+	}
+}
+#endif

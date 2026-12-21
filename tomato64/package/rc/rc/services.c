@@ -40,6 +40,7 @@
 
 #include "rc.h"
 #include <defaults.h>
+#include <limits.h>
 
 #ifndef TCONFIG_BCMARM
  #include <sys/time.h>
@@ -47,6 +48,7 @@
 #include <wlutils.h>
 
 #ifdef TOMATO64
+#include <limits.h>
 #include <sys/time.h>
 #include <sys/stat.h>
 #endif /* TOMATO64 */
@@ -85,6 +87,10 @@ static pid_t pid_crond = -1;
 static pid_t pid_hotplug2 = -1;
 static pid_t pid_igmp = -1;
 static pid_t pid_ntpd = -1;
+#ifdef TOMATO64
+static int httpd_expected;
+static long httpd_retry_at;
+#endif
 #ifdef TCONFIG_FANCTRL
 static pid_t pid_phy_tempsense = -1;
 #endif
@@ -357,6 +363,11 @@ static void start_dnscrypt_instance(const char *dnscrypt_local, const char *dnsc
 	argc = 0;
 	argv[argc++] = "dnscrypt-proxy";
 	argv[argc++] = "-d";
+#ifdef TOMATO64
+	argv[argc++] = "-p";
+	argv[argc++] = (char *)(dnscrypt_local[0] == ':' ?
+	                         "/var/run/dnscrypt6.pid" : "/var/run/dnscrypt4.pid");
+#endif
 
 	if (nvram_get_int("dnscrypt_ephemeral_keys"))
 		argv[argc++] = "-E";
@@ -391,28 +402,49 @@ static void start_dnscrypt_instance(const char *dnscrypt_local, const char *dnsc
 	_eval(argv, NULL, 0, NULL);
 }
 
-void start_dnscrypt(void)
+static void start_dnscrypt_family(int ipv6)
 {
 	const static char *dnscrypt_resolv = "/etc/dnscrypt-resolvers.csv";
 	const static char *dnscrypt_resolv_alt = "/etc/dnscrypt-resolvers-alt.csv";
 	char dnscrypt_local[30];
 	const char *resolv;
 
+	if (dns_backend_active() != DNS_BACKEND_DNSCRYPT) {
+		watchdog_track(ipv6 ? "dnscrypt6" : "dnscrypt4", 0);
+		return;
+	}
+#ifdef TCONFIG_IPV6
+	if (ipv6 && !get_ipv6_service()) {
+		watchdog_track("dnscrypt6", 0);
+		return;
+	}
+#else
+	if (ipv6)
+		return;
+#endif
+
+	resolv = f_exists(dnscrypt_resolv_alt) ? dnscrypt_resolv_alt : dnscrypt_resolv;
+
+	snprintf(dnscrypt_local, sizeof(dnscrypt_local), "%s:%s",
+	         ipv6 ? "::1" : "127.0.0.1", nvram_safe_get("dnscrypt_port"));
+	start_dnscrypt_instance(dnscrypt_local, resolv);
+}
+
+void start_dnscrypt(void)
+{
 	if (dns_backend_active() != DNS_BACKEND_DNSCRYPT)
 		return;
 
 	if (serialize_restart("dnscrypt-proxy", 1))
 		return;
 
-	resolv = f_exists(dnscrypt_resolv_alt) ? dnscrypt_resolv_alt : dnscrypt_resolv;
-
-	snprintf(dnscrypt_local, sizeof(dnscrypt_local), "127.0.0.1:%s", nvram_safe_get("dnscrypt_port"));
-	start_dnscrypt_instance(dnscrypt_local, resolv);
+	watchdog_track("dnscrypt4", 1);
+	start_dnscrypt_family(0);
 
 #ifdef TCONFIG_IPV6
 	if (get_ipv6_service()) { /* when ipv6 enabled */
-		snprintf(dnscrypt_local, sizeof(dnscrypt_local), "::1:%s", nvram_safe_get("dnscrypt_port"));
-		start_dnscrypt_instance(dnscrypt_local, resolv);
+		watchdog_track("dnscrypt6", 1);
+		start_dnscrypt_family(1);
 	}
 #endif
 }
@@ -422,6 +454,8 @@ void stop_dnscrypt(void)
 	if (serialize_restart("dnscrypt-proxy", 0))
 		return;
 
+	watchdog_track("dnscrypt4", 0);
+	watchdog_track("dnscrypt6", 0);
 	killall_tk_period_wait("dnscrypt-proxy", 50);
 }
 #endif /* TCONFIG_DNSCRYPT */
@@ -449,6 +483,7 @@ void start_stubby(void)
 	if (serialize_restart("stubby", 1))
 		return;
 
+	watchdog_track("stubby", 1);
 	mkdir_if_none("/etc/stubby");
 
 
@@ -571,6 +606,7 @@ void stop_stubby(void)
 	if (serialize_restart("stubby", 0))
 		return;
 
+	watchdog_track("stubby", 0);
 	killall_tk_period_wait("stubby", 70);
 	eval("rm", "-f", "/var/run/stubby.pid");
 }
@@ -646,6 +682,7 @@ void start_mdns(void)
 	if (serialize_restart("avahi-daemon", 1))
 		return;
 
+	watchdog_track("avahi-daemon", 1);
 	mkdir_if_none(avahicfgpath);
 	mkdir_if_none(avahisrvpath);
 
@@ -673,6 +710,7 @@ void stop_mdns(void)
 	if (serialize_restart("avahi-daemon", 0))
 		return;
 
+	watchdog_track("avahi-daemon", 0);
 	killall_tk_period_wait("avahi-daemon", 50);
 }
 #endif /* TCONFIG_MDNS */
@@ -683,6 +721,7 @@ void stop_irqbalance(void)
 	if (serialize_restart("irqbalance", 0))
 		return;
 
+	watchdog_track("irqbalance", 0);
 	if (pidof("irqbalance") > 0) {
 		killall_tk_period_wait("irqbalance", 50);
 		logmsg(LOG_INFO, "irqbalance is stopped");
@@ -696,6 +735,7 @@ void start_irqbalance(void)
 	if (serialize_restart("irqbalance", 1))
 		return;
 
+	watchdog_track("irqbalance", 1);
 #ifndef TOMATO64
 	ret = eval("irqbalance", "-t", "10", "-s", "/var/run/irqbalance.pid");
 #else
@@ -937,8 +977,19 @@ void start_httpd(void)
 {
 	int ret;
 
-	if (serialize_restart("httpd", 1))
+	if (serialize_restart("httpd", 1)) {
+#ifdef TOMATO64
+		if (getpid() == 1 && pidof("httpd") > 0)
+			httpd_expected = !nvram_contains_word("debug_norestart", "httpd");
+#endif
 		return;
+	}
+
+#ifdef TOMATO64
+	httpd_expected = !nvram_contains_word("debug_norestart", "httpd");
+	if (httpd_retry_at <= get_uptime())
+		httpd_retry_at = get_uptime() + 3;
+#endif
 
 	if (nvram_match("web_css", "online"))
 		xstart("/usr/sbin/ttb");
@@ -966,6 +1017,7 @@ void start_httpd(void)
 		logmsg(LOG_INFO, "httpd is started");
 
 #ifdef TOMATO64
+	if (pidof("ttyd") <= 0)
 		eval("/usr/bin/start_ttyd");
 #endif /* TOMATO64 */
 }
@@ -974,6 +1026,11 @@ void stop_httpd(void)
 {
 	if (serialize_restart("httpd", 0))
 		return;
+
+#ifdef TOMATO64
+	httpd_expected = 0;
+	httpd_retry_at = 0;
+#endif
 
 	if (pidof("httpd") > 0) {
 		killall_tk_period_wait("httpd", 50);
@@ -1335,6 +1392,7 @@ void start_upnp(void)
 	if (serialize_restart("miniupnpd", 1))
 		return;
 
+	watchdog_track("miniupnpd", 1);
 	add_upnp_defaults(); /* backup: check nvram! */
 
 	mkdir(upnppath, 0777);
@@ -1436,6 +1494,7 @@ void stop_upnp(void)
 	if (serialize_restart("miniupnpd", 0))
 		return;
 
+	watchdog_track("miniupnpd", 0);
 	killall_tk_period_wait("miniupnpd", 50);
 
 	/* clean-up */
@@ -1523,6 +1582,7 @@ void start_zebra(void)
 	if (!enabled)
 		return;
 
+	watchdog_track("zebra", 1);
 	f_write(zebracfg, NULL, 0, 0, 0); /* blank */
 
 	if ((fp = fopen(ripdcfg, "w")) == NULL) {
@@ -1606,6 +1666,7 @@ void stop_zebra(void)
 	if (serialize_restart("zebra", 0))
 		return;
 
+	watchdog_track("zebra", 0);
 	killall("zebra", SIGTERM);
 	killall("ripd", SIGTERM);
 
@@ -1720,11 +1781,18 @@ void start_syslog(void)
 	}
 
 	if (argc > 1) {
+		watchdog_track("logging", 1);
 		argv[argc] = NULL;
+#ifdef TOMATO64
+		if (pidof("syslogd") <= 0)
+#endif
 		_eval(argv, NULL, 0, NULL);
 
 		argv[0] = "klogd";
 		argv[1] = NULL;
+#ifdef TOMATO64
+		if (pidof("klogd") <= 0)
+#endif
 		_eval(argv, NULL, 0, NULL);
 
 		/* used to be available in syslogd -m */
@@ -1749,8 +1817,14 @@ void start_syslog(void)
 
 void stop_syslog(void)
 {
+	watchdog_track("logging", 0);
+#ifdef TOMATO64
+	killall_tk_period_wait("klogd", 50);
+	killall_tk_period_wait("syslogd", 50);
+#else
 	killall("klogd", SIGTERM);
 	killall("syslogd", SIGTERM);
+#endif
 }
 
 void start_igmp_proxy(void)
@@ -1897,8 +1971,10 @@ void start_udpxy(void)
 	int i, argc, bind_lan;
 
 	/* only if enabled */
-	if (!nvram_get_int("udpxy_enable"))
+	if (!nvram_get_int("udpxy_enable")) {
+		watchdog_track("udpxy", 0);
 		return;
+	}
 
 	if ((check_wanup(wan_prefix)) && (get_wanx_proto(wan_prefix) != WP_DISABLED)) {
 		if (strlen(nvram_safe_get("udpxy_wanface")) > 0)
@@ -1942,12 +2018,16 @@ void start_udpxy(void)
 		argv[argc++] = buffer;
 		argv[argc] = NULL;
 
+		watchdog_track("udpxy", 1);
 		_eval(argv, NULL, 0, NULL);
 	}
+	else
+		watchdog_track("udpxy", 0);
 }
 
 void stop_udpxy(void)
 {
+	watchdog_track("udpxy", 0);
 	killall_tk_period_wait("udpxy", 50);
 }
 
@@ -2224,6 +2304,7 @@ static void stop_stats(const char *daemon, const char *caller)
 
 static void stop_rstats(void)
 {
+	watchdog_track("rstats", 0);
 	stop_stats("rstats", __FUNCTION__);
 }
 
@@ -2232,6 +2313,7 @@ static void start_rstats(int new)
 	if (nvram_get_int("rstats_enable")) {
 		add_rstats_defaults(); /* backup: check nvram! */
 		stop_rstats();
+		watchdog_track("rstats", 1);
 		if (new)
 			xstart("rstats", "--new");
 		else
@@ -2243,6 +2325,7 @@ static void start_rstats(int new)
 
 static void stop_cstats(void)
 {
+	watchdog_track("cstats", 0);
 	stop_stats("cstats", __FUNCTION__);
 }
 
@@ -2251,6 +2334,7 @@ static void start_cstats(int new)
 	if (nvram_get_int("cstats_enable")) {
 		add_cstats_defaults(); /* backup: check nvram! */
 		stop_cstats();
+		watchdog_track("cstats", 1);
 		if (new)
 			xstart("cstats", "--new");
 		else
@@ -2285,6 +2369,7 @@ static void start_media_server(int force)
 	if (serialize_restart("minidlna", 1))
 		return;
 
+	watchdog_track("minidlna", 1);
 	conf_file = f_exists("/etc/minidlna.alt") ? "/etc/minidlna.alt" : "/etc/minidlna.conf";
 
 	if (!f_exists("/etc/minidlna.alt")) {
@@ -2415,6 +2500,7 @@ static void stop_media_server(void)
 	if (serialize_restart("minidlna", 0))
 		return;
 
+	watchdog_track("minidlna", 0);
 	if (pidof("minidlna") > 0)
 		killall_tk_period_wait("minidlna", 50);
 
@@ -2441,6 +2527,7 @@ void start_haveged(void)
 	if (serialize_restart("haveged", 1))
 		return;
 
+	watchdog_track("haveged", 1);
 	_eval(cmd_argv, NULL, 0, &pid);
 }
 
@@ -2449,6 +2536,7 @@ void stop_haveged(void)
 	if (serialize_restart("haveged", 0))
 		return;
 
+	watchdog_track("haveged", 0);
 	if (pidof("haveged") > 0)
 		killall_tk_period_wait("haveged", 50);
 }
@@ -2529,6 +2617,590 @@ static void _check(pid_t pid, const char *name, void (*func)(void))
 	setitimer(ITIMER_REAL, &pop_tv, NULL);
 }
 
+#ifdef TOMATO64
+int watchdog_listener_running(const char *pidfile, const char *process)
+{
+	char buf[32], name[64], *end;
+	long pid;
+
+	if (f_read_string(pidfile, buf, sizeof(buf)) <= 0)
+		return 0;
+
+	pid = strtol(buf, &end, 10);
+	if (pid <= 1 || pid > INT_MAX || (*end && *end != '\n'))
+		return 0;
+
+	return ppid((pid_t)pid) == 1 &&
+	       strcmp(psname((pid_t)pid, name, sizeof(name)), process) == 0;
+}
+
+const char *watchdog_listener_pidfile(const char *name)
+{
+	if (strcmp(name, "dropbear") == 0)
+		return "/var/run/dropbear.pid";
+#ifdef TCONFIG_MDNS
+	if (strcmp(name, "avahi-daemon") == 0)
+		return "/var/run/avahi-daemon/pid";
+#endif
+#ifdef TCONFIG_PPTPD
+	if (strcmp(name, "pptpd") == 0)
+		return "/var/run/pptpd.pid";
+#endif
+#ifdef TCONFIG_FTP
+	if (strcmp(name, "vsftpd") == 0)
+		return "/var/run/vsftpd-listener.pid";
+#endif
+	return NULL;
+}
+
+static int httpd_running(void)
+{
+	return watchdog_listener_running("/var/run/httpd.pid", "httpd");
+}
+
+static void watchdog_schedule(long seconds)
+{
+	struct itimerval current, retry = { {0, 0}, {0, 0} };
+
+	retry.it_value.tv_sec = seconds > 0 ? seconds : 1;
+	if (getitimer(ITIMER_REAL, &current) != 0) {
+		logmsg(LOG_ERR, "service watchdog: cannot read timer: %s", strerror(errno));
+		return;
+	}
+	if ((!current.it_value.tv_sec && !current.it_value.tv_usec) ||
+	    current.it_value.tv_sec > retry.it_value.tv_sec ||
+	    (current.it_value.tv_sec == retry.it_value.tv_sec && current.it_value.tv_usec)) {
+		if (setitimer(ITIMER_REAL, &retry, NULL) != 0)
+			logmsg(LOG_ERR, "service watchdog: cannot set timer: %s", strerror(errno));
+	}
+}
+
+static void check_httpd(void)
+{
+	long now;
+
+	if (!httpd_expected || nvram_contains_word("debug_norestart", "httpd"))
+		return;
+#ifndef TOMATO64_BE14000
+	if (!nvram_get_int("http_enable") && !nvram_get_int("https_enable") &&
+	    !(nvram_get_int("remote_management") && nvram_get_int("http_wanport")))
+		return;
+#endif
+	watchdog_schedule(30);
+	if (httpd_running()) {
+		if (get_uptime() >= httpd_retry_at)
+			httpd_retry_at = 0;
+		return;
+	}
+
+	now = get_uptime();
+	if (now >= httpd_retry_at) {
+		httpd_retry_at = now + 30;
+		logmsg(LOG_ERR, "httpd is not running, restarting");
+		/* Request workers can outlive the listener and block a new start. */
+		if (pidof("httpd") > 0)
+			killall_tk_period_wait("httpd", 50);
+		start_httpd();
+		if (httpd_running())
+			return;
+		now = get_uptime();
+	}
+
+	watchdog_schedule(httpd_retry_at - now);
+}
+
+#ifdef TCONFIG_TOR
+static void watchdog_start_tor(void)
+{
+	start_tor(1);
+}
+#endif
+
+static void watchdog_start_rstats(void)
+{
+	start_rstats(0);
+}
+
+static void watchdog_start_cstats(void)
+{
+	start_cstats(0);
+}
+
+#ifdef TCONFIG_MEDIA_SERVER
+static void watchdog_start_media(void)
+{
+	/* A scan worker can outlive the server and still use its database. */
+	if (pidof("minidlna") > 0)
+		killall_tk_period_wait("minidlna", 50);
+	start_media_server(1);
+}
+#endif
+
+#ifdef TCONFIG_DNSCRYPT
+static void watchdog_start_dnscrypt4(void)
+{
+	start_dnscrypt_family(0);
+}
+#ifdef TCONFIG_IPV6
+static void watchdog_start_dnscrypt6(void)
+{
+	start_dnscrypt_family(1);
+}
+#endif
+#endif
+
+#ifdef TCONFIG_NGINX
+static void watchdog_start_mysql(void)
+{
+	start_mysql(1);
+}
+#endif
+
+#ifdef TCONFIG_BT
+static void watchdog_start_bittorrent(void)
+{
+	start_bittorrent(1);
+}
+#endif
+
+#ifdef TCONFIG_TINC
+static void watchdog_start_tinc(void)
+{
+	start_tinc(1);
+}
+#endif
+
+#ifdef TCONFIG_ZEBRA
+static void watchdog_start_zebra(void)
+{
+	if (!f_exists(zebracfg) || !f_exists(ripdcfg)) {
+		stop_zebra();
+		start_zebra();
+		return;
+	}
+	if (pidof("zebra") <= 0 && xstart("zebra", "-d"))
+		logmsg(LOG_ERR, "routing watchdog: starting zebra failed");
+	if (pidof("ripd") <= 0 && xstart("ripd", "-d"))
+		logmsg(LOG_ERR, "routing watchdog: starting ripd failed");
+}
+#endif
+
+#ifdef TCONFIG_FTP
+static void watchdog_start_ftpd(void)
+{
+	start_ftpd(1);
+}
+#endif
+
+#ifdef TCONFIG_NOCAT
+static void watchdog_start_nocat(void)
+{
+	if (!nvram_match("NC_enable", "1") || mwan_active_num() != 1) {
+		watchdog_track("splashd", 0);
+		return;
+	}
+	start_nocat();
+}
+#endif
+
+static void watchdog_start_dhcpc_lan(void)
+{
+	unlink("/var/run/udhcpc-lan.pid");
+	start_dhcpc_lan();
+}
+
+#define WATCHDOG_DHCPC_START(unit, prefix) \
+	static void watchdog_start_dhcpc##unit(void) { start_dhcpc(prefix); }
+WATCHDOG_DHCPC_START(1, "wan")
+#if MWAN_MAX >= 2
+WATCHDOG_DHCPC_START(2, "wan2")
+#endif
+#if MWAN_MAX >= 3
+WATCHDOG_DHCPC_START(3, "wan3")
+#endif
+#if MWAN_MAX >= 4
+WATCHDOG_DHCPC_START(4, "wan4")
+#endif
+#undef WATCHDOG_DHCPC_START
+
+#ifdef TCONFIG_IPV6
+static void watchdog_start_dhcp6c(void)
+{
+	if (get_ipv6_service() != IPV6_NATIVE_DHCP) {
+		watchdog_track("dhcp6c", 0);
+		return;
+	}
+	start_dhcp6c();
+}
+#endif
+
+#ifdef TCONFIG_OPENVPN
+#define WATCHDOG_VPN_START(type, unit) \
+	static void watchdog_start_vpn##type##unit(void) { start_ovpn_##type(unit); }
+WATCHDOG_VPN_START(client, 1)
+WATCHDOG_VPN_START(client, 2)
+#if OVPN_CLIENT_COUNT >= 3
+WATCHDOG_VPN_START(client, 3)
+#endif
+WATCHDOG_VPN_START(server, 1)
+WATCHDOG_VPN_START(server, 2)
+#if OVPN_SERVER_COUNT >= 3
+WATCHDOG_VPN_START(server, 3)
+#endif
+#if OVPN_SERVER_COUNT >= 4
+WATCHDOG_VPN_START(server, 4)
+#endif
+#undef WATCHDOG_VPN_START
+#endif
+
+struct watched_service {
+	const char *name;
+	void (*start)(void);
+	int expected;
+	long retry_at;
+};
+
+static struct watched_service watched_services[] = {
+	{ "dropbear", start_sshd, 0, 0 },
+	{ "telnetd", start_telnetd, 0, 0 },
+	{ "logging", start_syslog, 0, 0 },
+	{ "udpxy", start_udpxy, 0, 0 },
+	{ "wifi", reload_wifi, 0, 0 },
+	{ "rstats", watchdog_start_rstats, 0, 0 },
+	{ "cstats", watchdog_start_cstats, 0, 0 },
+	{ "dhcpc-lan", watchdog_start_dhcpc_lan, 0, 0 },
+	{ "dhcpc-wan", watchdog_start_dhcpc1, 0, 0 },
+#if MWAN_MAX >= 2
+	{ "dhcpc-wan2", watchdog_start_dhcpc2, 0, 0 },
+#endif
+#if MWAN_MAX >= 3
+	{ "dhcpc-wan3", watchdog_start_dhcpc3, 0, 0 },
+#endif
+#if MWAN_MAX >= 4
+	{ "dhcpc-wan4", watchdog_start_dhcpc4, 0, 0 },
+#endif
+#ifdef TCONFIG_IPV6
+	{ "dhcp6c", watchdog_start_dhcp6c, 0, 0 },
+#endif
+#ifdef TCONFIG_MDNS
+	{ "avahi-daemon", start_mdns, 0, 0 },
+#endif
+#ifdef TCONFIG_MEDIA_SERVER
+	{ "minidlna", watchdog_start_media, 0, 0 },
+#endif
+#ifdef TCONFIG_SAMBASRV
+	{ "samba", watchdog_start_samba, 0, 0 },
+#endif
+#ifdef TCONFIG_NFS
+	{ "nfs", watchdog_start_nfs, 0, 0 },
+#endif
+#ifdef TCONFIG_PPTPD
+	{ "pptpd", watchdog_start_pptpd, 0, 0 },
+	{ "pptpclient", start_pptpc, 0, 0 },
+#endif
+#ifdef TCONFIG_TINC
+	{ "tincd", watchdog_start_tinc, 0, 0 },
+#endif
+#ifdef TCONFIG_ZEBRA
+	{ "zebra", watchdog_start_zebra, 0, 0 },
+#endif
+#ifdef TCONFIG_FTP
+	{ "vsftpd", watchdog_start_ftpd, 0, 0 },
+#endif
+#ifdef TOMATO64_HAS_MT7996APP
+	{ "mt7996app", start_mt7996app, 0, 0 },
+#endif
+#ifdef TOMATO64_HAS_BRIDGER
+	{ "bridger", start_bridger, 0, 0 },
+#endif
+#ifdef TCONFIG_NOCAT
+	{ "splashd", watchdog_start_nocat, 0, 0 },
+#endif
+#ifdef TCONFIG_USB
+	{ "p910nd", watchdog_start_printer, 0, 0 },
+	{ "sd-idle", watchdog_start_sd_idle, 0, 0 },
+#endif
+#ifdef TCONFIG_OPENVPN
+	{ "vpnclient1", watchdog_start_vpnclient1, 0, 0 },
+	{ "vpnclient2", watchdog_start_vpnclient2, 0, 0 },
+#if OVPN_CLIENT_COUNT >= 3
+	{ "vpnclient3", watchdog_start_vpnclient3, 0, 0 },
+#endif
+	{ "vpnserver1", watchdog_start_vpnserver1, 0, 0 },
+	{ "vpnserver2", watchdog_start_vpnserver2, 0, 0 },
+#if OVPN_SERVER_COUNT >= 3
+	{ "vpnserver3", watchdog_start_vpnserver3, 0, 0 },
+#endif
+#if OVPN_SERVER_COUNT >= 4
+	{ "vpnserver4", watchdog_start_vpnserver4, 0, 0 },
+#endif
+#endif
+#ifdef TCONFIG_STUBBY
+	{ "stubby", start_stubby, 0, 0 },
+#endif
+#ifdef TCONFIG_DNSCRYPT
+	{ "dnscrypt4", watchdog_start_dnscrypt4, 0, 0 },
+#ifdef TCONFIG_IPV6
+	{ "dnscrypt6", watchdog_start_dnscrypt6, 0, 0 },
+#endif
+#endif
+#ifdef TCONFIG_UPNP
+	{ "miniupnpd", start_upnp, 0, 0 },
+#endif
+#ifdef TCONFIG_IRQBALANCE
+	{ "irqbalance", start_irqbalance, 0, 0 },
+#endif
+#ifdef TCONFIG_HAVEGED
+	{ "haveged", start_haveged, 0, 0 },
+#endif
+#ifdef TCONFIG_SNMP
+	{ "snmpd", start_snmp, 0, 0 },
+#endif
+#ifdef TCONFIG_TOR
+	{ "tor", watchdog_start_tor, 0, 0 },
+#endif
+#ifdef TCONFIG_NGINX
+	{ "nginx", watchdog_start_nginx, 0, 0 },
+	{ "mysqld", watchdog_start_mysql, 0, 0 },
+#endif
+#ifdef TCONFIG_BT
+	{ "transmission-da", watchdog_start_bittorrent, 0, 0 },
+#endif
+	{ NULL, NULL, 0, 0 }
+};
+
+#define WATCHDOG_STATE_DIR "/var/run/rc-watchdog"
+
+static int watchdog_state_set(const char *service, int start)
+{
+	char path[128];
+
+	if (mkdir(WATCHDOG_STATE_DIR, 0700) != 0 && errno != EEXIST) {
+		logmsg(LOG_ERR, "service watchdog: cannot create state directory: %s", strerror(errno));
+		return 0;
+	}
+	if (snprintf(path, sizeof(path), WATCHDOG_STATE_DIR "/%s", service) >= (int)sizeof(path)) {
+		logmsg(LOG_ERR, "service watchdog: service name is too long");
+		return 0;
+	}
+	if (start) {
+		if (f_write_string(path, "1", 0, 0600) <= 0) {
+			logmsg(LOG_ERR, "service watchdog: cannot record %s start: %s", service, strerror(errno));
+			return 0;
+		}
+	}
+	else if (unlink(path) != 0 && errno != ENOENT) {
+		logmsg(LOG_ERR, "service watchdog: cannot record %s stop: %s", service, strerror(errno));
+		return 0;
+	}
+	return 1;
+}
+
+static int watchdog_state_expected(const char *service)
+{
+	char path[128];
+
+	if (snprintf(path, sizeof(path), WATCHDOG_STATE_DIR "/%s", service) >= (int)sizeof(path))
+		return 0;
+	return f_exists(path);
+}
+
+void watchdog_track(const char *service, int start)
+{
+	struct watched_service *watch;
+
+	for (watch = watched_services; watch->name; ++watch) {
+		if (strcmp(service, watch->name) != 0)
+			continue;
+		if (!watchdog_state_set(service, start))
+			return;
+		if (getpid() != 1) {
+			if (kill(1, SIGALRM) != 0)
+				logmsg(LOG_ERR, "service watchdog: cannot notify init: %s", strerror(errno));
+			return;
+		}
+		if (!start) {
+			watch->expected = 0;
+			watch->retry_at = 0;
+		}
+		else if (!watch->expected) {
+			watch->expected = 1;
+			watch->retry_at = get_uptime() + 3;
+		}
+		return;
+	}
+}
+
+#if defined(TCONFIG_NGINX) || defined(TCONFIG_BT)
+static int watchdog_start_pending(const char *pidfile)
+{
+	char buf[32], *end;
+	long pid;
+
+	if (f_read_string(pidfile, buf, sizeof(buf)) <= 0)
+		return 0;
+	pid = strtol(buf, &end, 10);
+	return pid > 1 && pid <= INT_MAX && (!*end || *end == '\n') &&
+	       ppid((pid_t)pid) > 0;
+}
+#endif
+
+static int watchdog_dhcpc_running(const char *name)
+{
+	char pidfile[64], path[64], buf[1024], comm[64], *end;
+	long pid;
+	int n, i;
+
+	snprintf(pidfile, sizeof(pidfile), "/var/run/udhcpc-%s.pid", name + 6);
+	if (f_read_string(pidfile, buf, sizeof(buf)) <= 0)
+		return 0;
+	pid = strtol(buf, &end, 10);
+	if (pid <= 1 || pid > INT_MAX || (*end && *end != '\n') ||
+	    strcmp(psname((pid_t)pid, comm, sizeof(comm)), "udhcpc") != 0)
+		return 0;
+
+	snprintf(path, sizeof(path), "/proc/%ld/cmdline", pid);
+	n = f_read(path, buf, sizeof(buf));
+	for (i = 0; i < n;) {
+		size_t len = strnlen(buf + i, n - i);
+		if (len == (size_t)(n - i))
+			break;
+		if (strcmp(buf + i, pidfile) == 0)
+			return 1;
+		i += len + 1;
+	}
+	return 0;
+}
+
+static int watched_service_running(const char *name)
+{
+	const char *pidfile = watchdog_listener_pidfile(name);
+
+	if (strncmp(name, "dhcpc-", 6) == 0)
+		return watchdog_dhcpc_running(name);
+	if (strcmp(name, "wifi") == 0) {
+		char required[512], *save, *iface;
+		if (f_read_string("/var/run/rc-watchdog/wifi-required", required, sizeof(required)) <= 0)
+			return 0;
+		if (required[0] == '0')
+			return 1;
+		if (required[0] != '1' || pidof("ubusd") <= 0 ||
+		    pidof("netifd") <= 0 || pidof("hostapd") <= 0 ||
+		    pidof("hostapd_cli") <= 0 || pidof("wpa_supplicant") <= 0)
+			return 0;
+		strtok_r(required, " \t\r\n", &save);
+		while ((iface = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
+			if (pidof(iface) <= 0)
+				return 0;
+		}
+		return 1;
+	}
+	if (strcmp(name, "logging") == 0)
+		return pidof("syslogd") > 0 && pidof("klogd") > 0;
+#ifdef TCONFIG_ZEBRA
+	if (strcmp(name, "zebra") == 0)
+		return pidof("zebra") > 0 && pidof("ripd") > 0;
+#endif
+#ifdef TCONFIG_PPTPD
+	if (strcmp(name, "pptpd") == 0)
+		return watchdog_pptpd_running();
+#endif
+	if (pidfile)
+		return watchdog_listener_running(pidfile, name);
+#ifdef TCONFIG_MEDIA_SERVER
+	if (strcmp(name, "minidlna") == 0)
+		return watchdog_listener_running("/var/run/minidlna.pid", name);
+#endif
+#ifdef TCONFIG_SAMBASRV
+	if (strcmp(name, "samba") == 0)
+		return watchdog_samba_running();
+#endif
+#ifdef TCONFIG_NFS
+	if (strcmp(name, "nfs") == 0)
+		return watchdog_nfs_running();
+#endif
+#ifdef TCONFIG_USB
+	if (strcmp(name, "p910nd") == 0)
+		return watchdog_listener_running("/var/run/p9100d.pid", "p910nd");
+#endif
+#ifdef TCONFIG_NOCAT
+	if (strcmp(name, "splashd") == 0)
+		return watchdog_nocat_running();
+#endif
+#ifdef TCONFIG_DNSCRYPT
+	if (strcmp(name, "dnscrypt4") == 0)
+		return watchdog_listener_running("/var/run/dnscrypt4.pid", "dnscrypt-proxy");
+#ifdef TCONFIG_IPV6
+	if (strcmp(name, "dnscrypt6") == 0)
+		return watchdog_listener_running("/var/run/dnscrypt6.pid", "dnscrypt-proxy");
+#endif
+#endif
+#ifdef TCONFIG_NGINX
+	if (strcmp(name, "nginx") == 0)
+		return watchdog_start_pending("/etc/nginx/child.pid") || watchdog_nginx_running();
+	if (strcmp(name, "mysqld") == 0 &&
+	    watchdog_start_pending("/etc/mysql/child.pid"))
+		return 1;
+#endif
+#ifdef TCONFIG_BT
+	if (strcmp(name, "transmission-da") == 0 &&
+	    watchdog_start_pending("/etc/transmission/child.pid"))
+		return 1;
+#endif
+	return pidof(name) > 0;
+}
+
+static void check_watched_services(void)
+{
+	struct watched_service *watch;
+	long now;
+	int active = 0;
+
+	for (watch = watched_services; watch->name; ++watch) {
+		int expected = watchdog_state_expected(watch->name);
+
+		if (!expected) {
+			watch->expected = 0;
+			watch->retry_at = 0;
+		}
+		else if (!watch->expected) {
+			watch->expected = 1;
+			watch->retry_at = get_uptime() + 3;
+		}
+		if (!watch->expected || nvram_contains_word("debug_norestart", watch->name))
+			continue;
+#ifdef TCONFIG_DNSCRYPT
+		if (!strncmp(watch->name, "dnscrypt", 8) &&
+		    nvram_contains_word("debug_norestart", "dnscrypt-proxy"))
+			continue;
+#endif
+		active = 1;
+		now = get_uptime();
+		if (watched_service_running(watch->name)) {
+			if (now >= watch->retry_at)
+				watch->retry_at = 0;
+			continue;
+		}
+		if (now >= watch->retry_at) {
+			long retry_at;
+
+			watch->retry_at = now + 30;
+			retry_at = watch->retry_at;
+			logmsg(LOG_ERR, "%s is not running, restarting", watch->name);
+			watch->start();
+			if (watch->expected && watch->retry_at < retry_at)
+				watch->retry_at = retry_at;
+			if (watched_service_running(watch->name))
+				continue;
+			now = get_uptime();
+		}
+		watchdog_schedule(watch->retry_at - now);
+	}
+	if (active)
+		watchdog_schedule(30);
+}
+#endif /* TOMATO64 */
+
 void check_services(void)
 {
 	/* periodically reap any zombies */
@@ -2550,6 +3222,10 @@ void check_services(void)
 
 		if (nvram_get_int("ntp_updates") >= 1)
 			_check(pid_ntpd, "ntpd", start_ntpd);
+#ifdef TOMATO64
+		check_httpd();
+		check_watched_services();
+#endif
 	}
 }
 

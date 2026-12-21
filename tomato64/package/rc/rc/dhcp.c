@@ -637,6 +637,11 @@ void start_dhcpc_lan(void)
 	logmsg(LOG_DEBUG, "*** %s: ifname=%s cmd=%s", __FUNCTION__, ifname, cmd);
 
 	for (argv[argc = 0] = strtok(cmd, " "); argv[argc] != NULL; argv[++argc] = strtok(NULL, " "));
+	watchdog_track("dhcpc-lan",
+	               !nvram_contains_word("dhcpc_custom", "-q") &&
+	               !nvram_contains_word("dhcpc_custom", "--quit") &&
+	               !nvram_contains_word("dhcpc_custom", "-n") &&
+	               !nvram_contains_word("dhcpc_custom", "--now"));
 	_eval(argv, NULL, 0, &pid);
 }
 
@@ -644,6 +649,7 @@ void stop_dhcpc_lan(void)
 {
 	char pid_file[64];
 
+	watchdog_track("dhcpc-lan", 0);
 	killall("dhcpc-event-lan", SIGTERM);
 
 	snprintf(pid_file, sizeof(pid_file), "/var/run/udhcpc-lan.pid");
@@ -713,6 +719,9 @@ void start_dhcpc(char *prefix)
 	char *argv[128];
 	int argc = 0;
 	pid_t pid;
+#ifdef TOMATO64
+	char watchdog_name[32];
+#endif
 
 	prefix_nvram_set(prefix, "get_dns", "", tmp, sizeof(tmp));
 
@@ -765,12 +774,26 @@ void start_dhcpc(char *prefix)
 	for (argv[argc = 0] = strtok(wrapped, " "); argv[argc] != NULL; argv[++argc] = strtok(NULL, " "));
 #endif /* TOMATO64 */
 
+#ifdef TOMATO64
+	snprintf(watchdog_name, sizeof(watchdog_name), "dhcpc-%s", prefix);
+	watchdog_track(watchdog_name,
+	               !nvram_contains_word("dhcpc_custom", "-q") &&
+	               !nvram_contains_word("dhcpc_custom", "--quit") &&
+	               !nvram_contains_word("dhcpc_custom", "-n") &&
+	               !nvram_contains_word("dhcpc_custom", "--now"));
+#endif
 	_eval(argv, NULL, 0, &pid);
 }
 
 void stop_dhcpc(char *prefix)
 {
 	char pid_file[64];
+#ifdef TOMATO64
+	char watchdog_name[32];
+
+	snprintf(watchdog_name, sizeof(watchdog_name), "dhcpc-%s", prefix);
+	watchdog_track(watchdog_name, 0);
+#endif
 
 	killall("dhcpc-event", SIGTERM);
 
@@ -969,11 +992,13 @@ void start_dhcp6c(void)
 
 	argv[argc++] = wan6face;
 	argv[argc] = NULL;
+	watchdog_track("dhcp6c", 1);
 	_eval(argv, NULL, 0, NULL);
 }
 
 void stop_dhcp6c(void)
 {
+	watchdog_track("dhcp6c", 0);
 	killall("dhcp6c-event", SIGTERM);
 	killall_tk_period_wait("dhcp6c", 50);
 

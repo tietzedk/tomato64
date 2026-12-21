@@ -57,6 +57,19 @@
 #define LOGMSG_DISABLE	DISABLE_SYSLOG_OSM
 #define LOGMSG_NVDEBUG	"nginx_debug"
 
+static void cleanup_nginx(void);
+
+#ifdef TOMATO64
+static int start_nginx_php(void)
+{
+#ifdef TCONFIG_BCMARM
+	return eval("php-fpm", "-c", php_ini_path, "-y", php_fpm_path, "-R");
+#else
+	return xstart("spawn-fcgi", "-a", "127.0.0.1", "-p", "9000", "-P", nginx_run_dir"/php-fastcgi.pid", "-C", "2", "-u", nvram_safe_get("nginx_user"), "-g", nvram_safe_get("nginx_user"), "/usr/sbin/php-cgi");
+#endif
+}
+#endif
+
 FILE * nginx_conf_file;
 FILE * fastcgi_conf_file;
 FILE * mimetypes_file;
@@ -436,6 +449,7 @@ void start_nginx(int force)
 	if (serialize_restart(nginx_bin, 1))
 		return;
 
+	watchdog_track("nginx", 1);
 	memset(buf, 0, sizeof(buf));
 	if (f_read_string(nginx_child_pid, buf, sizeof(buf)) > 0 && atoi(buf) > 0 && ppid(atoi(buf)) > 0) { /* fork is still up */
 		logmsg(LOG_WARNING, "%s: another process (PID: %s) still up, aborting ...", __FUNCTION__, buf);
@@ -484,11 +498,15 @@ void start_nginx(int force)
 	run_nginx_firewall_script();
 
 	if (nvram_get_int("nginx_php")) { /* run php-fpm/spawn-fcgi */
+#ifdef TOMATO64
+		ret = start_nginx_php();
+#else
 #ifdef TCONFIG_BCMARM
 		ret = eval("php-fpm", "-c", php_ini_path, "-y", php_fpm_path, "-R");
 #else
 		xstart("spawn-fcgi", "-a", "127.0.0.1", "-p", "9000", "-P", nginx_run_dir"/php-fastcgi.pid", "-C", "2", "-u", nvram_safe_get("nginx_user"), "-g", nvram_safe_get("nginx_user"), "/usr/sbin/php-cgi");
 #endif /* TCONFIG_BCMARM */
+#endif /* TOMATO64 */
 	}
 	else {
 #ifdef TCONFIG_BCMARM
@@ -506,7 +524,11 @@ void start_nginx(int force)
 #else
 		logmsg(LOG_ERR, "starting nginx failed - check configuration ...");
 #endif
+#ifdef TOMATO64
+		cleanup_nginx();
+#else
 		stop_nginx();
+#endif
 	}
 	else {
 		logmsg(LOG_INFO, "nginx is started");
@@ -518,20 +540,18 @@ void start_nginx(int force)
 }
 
 /* stop nginx and remove traces of the process */
-void stop_nginx(void)
+static void cleanup_nginx(void)
 {
 	pid_t pid;
 	char buf[16];
 	int m = atoi(nvram_safe_get("nginx_sleep")) + 10;
 
-	if (serialize_restart(nginx_bin, 0))
-		return;
-
 	pid = pidof(nginx_bin);
 
 	/* wait for child of start_nginx to finish (if any) */
 	memset(buf, 0, sizeof(buf));
-	while (f_read_string(nginx_child_pid, buf, sizeof(buf)) > 0 && atoi(buf) > 0 && ppid(atoi(buf)) > 0 && (m-- > 0)) {
+	while (f_read_string(nginx_child_pid, buf, sizeof(buf)) > 0 && atoi(buf) > 0 &&
+	       atoi(buf) != getpid() && ppid(atoi(buf)) > 0 && (m-- > 0)) {
 		logmsg(LOG_DEBUG, "*** %s: waiting for child process of start_nginx to end, %d secs left ...", __FUNCTION__, m);
 		sleep(1);
 	}
@@ -567,6 +587,53 @@ void stop_nginx(void)
 	eval("rm", "-f", nginx_child_pid);
 	eval("rm", "-f", nginx_pid);
 }
+
+void stop_nginx(void)
+{
+	if (serialize_restart(nginx_bin, 0))
+		return;
+
+	watchdog_track("nginx", 0);
+	cleanup_nginx();
+}
+
+#ifdef TOMATO64
+static int watchdog_nginx_master_running(void)
+{
+	if (f_exists(nginx_pid))
+		return watchdog_listener_running(nginx_pid, nginx_bin);
+	/* A custom configuration can put its PID file elsewhere. */
+	return pidof(nginx_bin) > 0;
+}
+
+static int watchdog_nginx_php_running(void)
+{
+	if (!nvram_get_int("nginx_php"))
+		return 1;
+#ifdef TCONFIG_BCMARM
+	return pidof("php-fpm") > 0;
+#else
+	return pidof("php-cgi") > 0;
+#endif
+}
+
+int watchdog_nginx_running(void)
+{
+	return watchdog_nginx_master_running() && watchdog_nginx_php_running();
+}
+
+void watchdog_start_nginx(void)
+{
+	if (watchdog_nginx_master_running()) {
+		if (!watchdog_nginx_php_running() && start_nginx_php())
+			logmsg(LOG_ERR, "nginx watchdog: starting PHP failed");
+		return;
+	}
+
+	stop_nginx();
+	start_nginx(1);
+}
+#endif
 
 void run_nginx_firewall_script(void)
 {

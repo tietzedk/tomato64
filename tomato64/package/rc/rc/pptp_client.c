@@ -55,6 +55,7 @@ void start_pptpc(void)
 	if (serialize_restart("pptpclient", 1))
 		return;
 
+	watchdog_track("pptpclient", 1);
 	unlink(PPTPC_UP_SCRIPT);
 	unlink(PPTPC_DOWN_SCRIPT);
 	unlink(PPTPC_OPTIONS);
@@ -222,6 +223,7 @@ void stop_pptpc(void)
 	if (serialize_restart("pptpclient", 0))
 		return;
 
+	watchdog_track("pptpclient", 0);
 	killall_tk_period_wait("pptpc_ip-up", 50);
 	killall_tk_period_wait("pptpc_ip-down", 50);
 	killall_tk_period_wait("pptpclient", 50);

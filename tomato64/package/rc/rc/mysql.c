@@ -209,6 +209,7 @@ void start_mysql(int force)
 	if (serialize_restart("mysqld", 1))
 		return;
 
+	watchdog_track("mysqld", 1);
 	memset(tmp1, 0, sizeof(tmp1));
 	if (f_read_string(mysql_child_pid, tmp1, sizeof(tmp1)) > 0 && atoi(tmp1) > 0 && ppid(atoi(tmp1)) > 0) { /* fork is still up */
 		logmsg(LOG_WARNING, "%s: another process (PID: %s) still up, aborting ...", __FUNCTION__, tmp1);
@@ -612,7 +613,9 @@ END:
 	else {
 		logmsg(LOG_ERR, "starting mysqld failed - check configuration ...");
 		eval("rm", "-f", mysql_child_pid);
+#ifndef TOMATO64
 		stop_mysql();
+#endif
 	}
 
 	/* terminate the child */
@@ -630,11 +633,7 @@ void stop_mysql(void)
 	if (serialize_restart("mysqld", 0))
 		return;
 
-	if ((pid = pidof("mysqld")) > 0)
-		logmsg(LOG_INFO, "terminating mysqld ...");
-	else
-		return;
-
+	watchdog_track("mysqld", 0);
 	eval("cru", "d", "CheckMySQL");
 
 	/* wait for child of start_mysql to finish (if any) */
@@ -643,6 +642,11 @@ void stop_mysql(void)
 		logmsg(LOG_DEBUG, "*** %s: waiting for child process of start_mysql to end, %d secs left ...", __FUNCTION__, m);
 		sleep(1);
 	}
+
+	if ((pid = pidof("mysqld")) > 0)
+		logmsg(LOG_INFO, "terminating mysqld ...");
+	else
+		return;
 
 	if (nvram_match("mysql_binary", "internal"))
 		strlcpy(pbi, "/usr/bin", sizeof(pbi));

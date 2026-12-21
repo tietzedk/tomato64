@@ -23,6 +23,8 @@
 #define LOGMSG_DISABLE	DISABLE_SYSLOG_OSM
 #define LOGMSG_NVDEBUG	"transmission_debug"
 
+static void cleanup_bittorrent(void);
+
 
 static int json_custom_is_space(char c)
 {
@@ -276,6 +278,7 @@ void start_bittorrent(int force)
 	if (serialize_restart("transmission-da", 1))
 		return;
 
+	watchdog_track("transmission-da", 1);
 	memset(buf2, 0, sizeof(buf2));
 	if (f_read_string(tr_child_pid, buf2, sizeof(buf2)) > 0 && atoi(buf2) > 0 && ppid(atoi(buf2)) > 0) { /* fork is still up */
 		logmsg(LOG_WARNING, "%s: another process (PID: %s) still up, aborting ...", __FUNCTION__, buf2);
@@ -464,21 +467,22 @@ void start_bittorrent(int force)
 	else {
 		logmsg(LOG_ERR, "starting transmission-daemon failed - check configuration ...");
 		eval("rm", "-f", tr_child_pid);
+#ifdef TOMATO64
+		cleanup_bittorrent();
+#else
 		stop_bittorrent();
+#endif
 	}
 
 	/* terminate the child */
 	_exit(0);
 }
 
-void stop_bittorrent(void)
+static void cleanup_bittorrent(void)
 {
 	pid_t pid;
 	char buf[16];
 	int m = atoi(nvram_safe_get("bt_sleep")) + 10;
-
-	if (serialize_restart("transmission-da", 0))
-		return;
 
 	pid = pidof("transmission-da");
 
@@ -515,6 +519,15 @@ void stop_bittorrent(void)
 	memset(buf, 0, sizeof(buf));
 	if (f_read_string("/proc/sys/net/ipv4/tcp_adv_win_scale", buf, sizeof(buf)) > 0 && atoi(buf) > 0)
 		f_write_procsysnet("ipv4/tcp_adv_win_scale", "2");
+}
+
+void stop_bittorrent(void)
+{
+	if (serialize_restart("transmission-da", 0))
+		return;
+
+	watchdog_track("transmission-da", 0);
+	cleanup_bittorrent();
 }
 
 void run_bt_firewall_script(void)

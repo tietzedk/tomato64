@@ -213,6 +213,7 @@ void start_pptpd(int force)
 	if (serialize_restart("pptpd", 1))
 		return;
 
+	watchdog_track("pptpd", 1);
 	/* Make sure vpn directory exists */
 	mkdir(PPTPD_DIR, 0700);
 
@@ -353,7 +354,9 @@ void start_pptpd(int force)
 
 	if (ret) {
 		logmsg(LOG_ERR, "starting pptpd failed - check configuration ...");
+#ifndef TOMATO64
 		stop_pptpd();
+#endif
 	}
 	else
 		logmsg(LOG_INFO, "pptpd is started");
@@ -369,6 +372,7 @@ void stop_pptpd(void)
 	if (serialize_restart("pptpd", 0))
 		return;
 
+	watchdog_track("pptpd", 0);
 	pid = pidof("pptpd");
 
 	eval("cp", PPTPD_CONNECTED, PPTPD_SHUTDOWN);
@@ -400,6 +404,30 @@ void stop_pptpd(void)
 	eval("rm", "-rf", PPTPD_DIR);
 	simple_unlock("firewall");
 }
+
+#ifdef TOMATO64
+int watchdog_pptpd_running(void)
+{
+	return watchdog_listener_running("/var/run/pptpd.pid", "pptpd") &&
+	       (!*nvram_safe_get("pptpd_broadcast") || pidof("bcrelay") > 0);
+}
+
+void watchdog_start_pptpd(void)
+{
+	const char *interface = nvram_safe_get("pptpd_broadcast");
+
+	if (watchdog_listener_running("/var/run/pptpd.pid", "pptpd")) {
+		if (*interface && pidof("bcrelay") <= 0 &&
+		    xstart("bcrelay", "-i", interface, "-o", "ppp[0-9].*", "-n"))
+			logmsg(LOG_ERR, "pptpd watchdog: starting bcrelay failed");
+		return;
+	}
+
+	if (pidof("bcrelay") > 0)
+		killall_tk_period_wait("bcrelay", 50);
+	start_pptpd(1);
+}
+#endif
 
 void write_pptpd_dnsmasq_config(FILE* f)
 {

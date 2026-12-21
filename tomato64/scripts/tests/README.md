@@ -58,3 +58,8 @@ only**, which is what makes the check work.
 
 Anything confirmed intentional goes in `exceptions.conf` — see the comments in
 that file for the three rule types (`ignore-file`, `ignore-line`, `ignore-hunk`).
+
+## Service watchdog
+
+Run `python3 test-service-watchdog.py` with a C compiler to check recovery
+backoff, intentional stops, timer scheduling, and SSH listener handling.

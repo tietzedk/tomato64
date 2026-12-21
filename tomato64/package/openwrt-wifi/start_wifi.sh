@@ -42,6 +42,7 @@ phycount=0
 start_hostapd=0
 start_wpa_supplicant=0
 client_ifaces=""
+bridge_ifaces=""
 error=0
 
 print_phy_path() {
@@ -355,6 +356,7 @@ do
 
 		elif [ "$iface_mode" == "sta" ] || [ "$iface_mode" == "bridge" ]; then
 			start_wpa_supplicant=1
+			[ "$iface_mode" = "bridge" ] && bridge_ifaces="$bridge_ifaces $(get_ifname ${i} ${j})"
 			uci set "wireless.phy${i}iface${j}.mode=sta"
 			uci set "wireless.phy${i}iface${j}.ssid=$(NG wifi_phy${i}iface${j}_essid)"
 			uci set "wireless.phy${i}iface${j}.bssid=$(NG wifi_phy${i}iface${j}_bssid)"
@@ -490,6 +492,17 @@ do
 done
 uci commit wireless
 
+mkdir -p /var/run/rc-watchdog
+if [ "$start_hostapd" = "1" ] || [ "$start_wpa_supplicant" = "1" ]; then
+	wifi_required=1
+else
+	wifi_required=0
+fi
+if ! printf '%s%s\n' "$wifi_required" "$bridge_ifaces" > /var/run/rc-watchdog/wifi-required; then
+	logger -p user.error "Cannot record required WiFi services"
+	exit 1
+fi
+
 # Which interfaces are an AP MLD, and on which radios. hostapd on 25.12 cannot
 # turn a running interface into an AP MLD on a reload: the MLD netdev cannot be
 # created while the plain interface of the same name still exists, and the
@@ -521,16 +534,15 @@ if [ "$MODE" = "reload" ]; then
 		MODE="start"
 	fi
 
-	# Check hostapd if needed
-	if [ "${start_hostapd}" == "1" ] && [ "$MODE" = "reload" ]; then
+	# Both daemons are required even when only AP or client interfaces are enabled.
+	if [ "$MODE" = "reload" ]; then
 		if ! pidof hostapd > /dev/null || ! pidof hostapd_cli > /dev/null; then
 			logger -p user.warning "hostapd/hostapd_cli required but not running, performing full restart instead of reload"
 			MODE="start"
 		fi
 	fi
 
-	# Check wpa_supplicant if needed
-	if [ "${start_wpa_supplicant}" == "1" ] && [ "$MODE" = "reload" ]; then
+	if [ "$MODE" = "reload" ]; then
 		if ! pidof wpa_supplicant > /dev/null; then
 			logger -p user.warning "wpa_supplicant required but not running, performing full restart instead of reload"
 			MODE="start"

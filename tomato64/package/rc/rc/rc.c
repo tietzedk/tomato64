@@ -187,6 +187,9 @@ int serialize_restart(char *service, int start)
 	char *pos;
 	unsigned int index = 0;
 	pid_t pid, pid_rc = getpid();
+#ifdef TOMATO64
+	const char *pidfile;
+#endif
 
 	/* replace '-' with '_' otherwise exec_service() will fail */
 	strlcpy(s, service, BUF_SIZE_32);
@@ -204,7 +207,12 @@ int serialize_restart(char *service, int start)
 			start_service(s);
 			return 1;
 		}
-		if ((pid = pidof(service)) > 0) {
+		if ((pid = pidof(service)) > 0
+#ifdef TOMATO64
+		    && (!(pidfile = watchdog_listener_pidfile(service)) ||
+		        watchdog_listener_running(pidfile, service))
+#endif
+		   ) {
 			logmsg(LOG_WARNING, "service: %s already running; its PID: %d", s, pid);
 			return 1;
 		}

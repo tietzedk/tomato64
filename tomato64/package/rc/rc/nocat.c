@@ -11,6 +11,7 @@
 
 
 #include "rc.h"
+#include <limits.h>
 
 #include <stdlib.h>
 #include <shutils.h>
@@ -24,6 +25,36 @@
 #define NOCAT_LOGFILE		"/tmp/nocat.log"
 #define NOCAT_LOCKFILE		"/tmp/var/lock/splashd.lock"
 
+#ifdef TOMATO64
+static pid_t nocat_pending_pid(void)
+{
+	char buf[512], path[64], *end;
+	long pid;
+	int n, i;
+
+	if (f_read_string(NOCAT_LOCKFILE, buf, sizeof(buf)) <= 0)
+		return 0;
+	pid = strtol(buf, &end, 10);
+	if (pid <= 1 || pid > INT_MAX || (*end && *end != '\n'))
+		return 0;
+	snprintf(path, sizeof(path), "/proc/%ld/cmdline", pid);
+	n = f_read(path, buf, sizeof(buf));
+	for (i = 0; i < n;) {
+		size_t len = strnlen(buf + i, n - i);
+		if (len == (size_t)(n - i))
+			break;
+		if (!strcmp(buf + i, NOCAT_START_SCRIPT))
+			return (pid_t)pid;
+		i += len + 1;
+	}
+	return 0;
+}
+
+int watchdog_nocat_running(void)
+{
+	return pidof("splashd") > 0 || nocat_pending_pid() > 0;
+}
+#endif
 
 static int nocat_valid_nvram(void)
 {
@@ -186,6 +217,15 @@ void start_nocat(void)
 	if (serialize_restart("splashd", 1))
 		return;
 
+	watchdog_track("splashd", 1);
+#ifdef TOMATO64
+	if (nocat_pending_pid() > 0)
+		return;
+	if (unlink(NOCAT_LOCKFILE) != 0 && errno != ENOENT) {
+		logerr(__FUNCTION__, __LINE__, NOCAT_LOCKFILE);
+		return;
+	}
+#endif
 	build_nocat_conf();
 
 	if ((p = nvram_get("NC_DocumentRoot")) == NULL)
@@ -208,11 +248,13 @@ void start_nocat(void)
 	                   "#!/bin/sh\n"
 	                   "LOGGER=\"logger -t splashd\"\n"
 	                   "LOCK_FILE="NOCAT_LOCKFILE"\n"
+#ifndef TOMATO64
 	                   "if [ -f $LOCK_FILE ]; then\n"
 	                   " $LOGGER \"Captive Portal halted (0), other process starting\"\n"
 	                   " exit\n"
 	                   "fi\n"
 	                   "echo \"TOMATO64\" > $LOCK_FILE\n"
+#endif
 	                   "sleep 20\n"
 	                   "[ -f "NOCAT_LEASES" ] || touch "NOCAT_LEASES"\n"
 	                   "$LOGGER \"Captive Portal Splash Daemon started\"\n"
@@ -226,7 +268,22 @@ void start_nocat(void)
 		return;
 	}
 
+#ifdef TOMATO64
+	{
+		char pidbuf[32];
+		char *argv[] = { NOCAT_START_SCRIPT, NULL };
+		pid_t child;
+		if (_eval(argv, NULL, 0, &child) != 0)
+			return;
+		snprintf(pidbuf, sizeof(pidbuf), "%d", (int)child);
+		if (f_write_string(NOCAT_LOCKFILE, pidbuf, 0, 0600) <= 0) {
+			logerr(__FUNCTION__, __LINE__, NOCAT_LOCKFILE);
+			kill(child, SIGTERM);
+		}
+	}
+#else
 	xstart(NOCAT_START_SCRIPT);
+#endif
 }
 
 void stop_nocat(void)
@@ -236,6 +293,13 @@ void stop_nocat(void)
 	if (serialize_restart("splashd", 0))
 		return;
 
+	watchdog_track("splashd", 0);
+#ifdef TOMATO64
+	if ((pid = nocat_pending_pid()) > 0)
+		kill(pid, SIGTERM);
+	if (unlink(NOCAT_LOCKFILE) != 0 && errno != ENOENT)
+		logerr(__FUNCTION__, __LINE__, NOCAT_LOCKFILE);
+#endif
 	if ((pid = pidof("splashd")) > 0) {
 		killall_tk_period_wait("splashd", 50);
 		syslog(LOG_INFO, "Captive Portal Splash daemon stopped");

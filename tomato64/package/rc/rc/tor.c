@@ -214,6 +214,7 @@ void start_tor(int force) {
 	if (serialize_restart("tor", 1))
 		return;
 
+	watchdog_track("tor", 1);
 	/* dnsmasq uses this IP for nameserver to resolv .onion/.exit domains */
 	ip = nvram_safe_get("lan_ipaddr");
 	if (!nvram_get_int("tor_solve_only")) {
@@ -269,6 +270,7 @@ void stop_tor(void) {
 	if (serialize_restart("tor", 0))
 		return;
 
+	watchdog_track("tor", 0);
 	if (pidof("tor") > 0)
 		killall_tk_period_wait("tor", 50);
 }

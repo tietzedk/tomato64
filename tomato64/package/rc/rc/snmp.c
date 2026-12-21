@@ -27,6 +27,7 @@ void start_snmp(void)
 
 	/*  only if enabled... */
 	if (nvram_match("snmp_enable", "1")) {
+		watchdog_track("snmpd", 1);
 		add_snmp_defaults(); /* backup: check nvram! */
 
 		/* writing data to file */
@@ -79,6 +80,7 @@ void stop_snmp(void)
 	if (serialize_restart("snmpd", 0))
 		return;
 
+	watchdog_track("snmpd", 0);
 	if (pidof("snmpd") > 0) {
 		killall_tk_period_wait("snmpd", 70);
 		syslog(LOG_INFO, "snmpd stopped");

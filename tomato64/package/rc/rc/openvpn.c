@@ -257,6 +257,28 @@ static void ovpn_setup_watchdog(ovpn_type_t type, const int unit)
 	}
 }
 
+static void stop_failed_ovpn_client(int unit)
+{
+	stop_ovpn_client(unit);
+#ifdef TOMATO64
+	char service[32];
+
+	snprintf(service, sizeof(service), "vpnclient%d", unit);
+	watchdog_track(service, 1);
+#endif
+}
+
+static void stop_failed_ovpn_server(int unit)
+{
+	stop_ovpn_server(unit);
+#ifdef TOMATO64
+	char service[32];
+
+	snprintf(service, sizeof(service), "vpnserver%d", unit);
+	watchdog_track(service, 1);
+#endif
+}
+
 void start_ovpn_client(int unit)
 {
 	FILE *fp;
@@ -281,6 +303,7 @@ void start_ovpn_client(int unit)
 	if (serialize_restart(buffer, 1))
 		return;
 
+	watchdog_track(buffer, 1);
 	/* Determine interface */
 	snprintf(buffer, BUF_SIZE, "vpnc%d_if", unit);
 	if (nvram_contains_word(buffer, "tap"))
@@ -325,7 +348,7 @@ void start_ovpn_client(int unit)
 	if (!atoi(getNVRAMVar("vpnc%d_dco", unit))) {
 #endif /* TOMATO64 */
 	if (ovpn_setup_iface(iface, if_type, route_mode, unit, OVPN_TYPE_CLIENT)) {
-		stop_ovpn_client(unit);
+		stop_failed_ovpn_client(unit);
 		return;
 	}
 #ifdef TOMATO64
@@ -339,7 +362,7 @@ void start_ovpn_client(int unit)
 	snprintf(buffer, BUF_SIZE, OVPN_DIR"/client%d/config.ovpn", unit);
 	if (!(fp = fopen(buffer, "w"))) {
 		logmsg(LOG_ERR, "failed to create %s: (%s)", buffer, strerror(errno));
-		stop_ovpn_client(unit);
+		stop_failed_ovpn_client(unit);
 		return;
 	}
 	chmod(buffer, (S_IRUSR | S_IWUSR));
@@ -482,7 +505,7 @@ void start_ovpn_client(int unit)
 			if (f_write_quoted(fp, getNVRAMVar("vpnc%d_cn", unit), FWQUOTE_REJECT_CRLF) < 0) {
 				logmsg(LOG_ERR, "invalid verify-x509-name value");
 				fclose(fp);
-				stop_ovpn_client(unit);
+				stop_failed_ovpn_client(unit);
 				return;
 			}
 			fprintf(fp, " ");
@@ -520,7 +543,7 @@ void start_ovpn_client(int unit)
 			snprintf(buffer, BUF_SIZE, OVPN_DIR"/client%d/ca.crt", unit);
 			if (f_write_string(buffer, getNVRAMVar("vpnc%d_ca", unit), FW_CREATE, 0600) < 0) {
 				logmsg(LOG_ERR, "failed to write %s: (%s)", buffer, strerror(errno));
-				stop_ovpn_client(unit);
+				stop_failed_ovpn_client(unit);
 				return;
 			}
 		}
@@ -531,7 +554,7 @@ void start_ovpn_client(int unit)
 				snprintf(buffer, BUF_SIZE, OVPN_DIR"/client%d/client.key", unit);
 				if (f_write_string(buffer, getNVRAMVar("vpnc%d_key", unit), FW_CREATE, 0600) < 0) {
 					logmsg(LOG_ERR, "failed to write %s: (%s)", buffer, strerror(errno));
-					stop_ovpn_client(unit);
+					stop_failed_ovpn_client(unit);
 					return;
 				}
 			}
@@ -541,7 +564,7 @@ void start_ovpn_client(int unit)
 				snprintf(buffer, BUF_SIZE, OVPN_DIR"/client%d/client.crt", unit);
 				if (f_write_string(buffer, getNVRAMVar("vpnc%d_crt", unit), FW_CREATE, 0600) < 0) {
 					logmsg(LOG_ERR, "failed to write %s: (%s)", buffer, strerror(errno));
-					stop_ovpn_client(unit);
+					stop_failed_ovpn_client(unit);
 					return;
 				}
 			}
@@ -549,14 +572,14 @@ void start_ovpn_client(int unit)
 		if (userauth) {
 			if (!str_is_single_line(getNVRAMVar("vpnc%d_username", unit)) || !str_is_single_line(getNVRAMVar("vpnc%d_password", unit))) {
 				logmsg(LOG_ERR, "invalid OpenVPN username or password");
-				stop_ovpn_client(unit);
+				stop_failed_ovpn_client(unit);
 				return;
 			}
 
 			snprintf(buffer, BUF_SIZE, OVPN_DIR"/client%d/up", unit);
 			if (!(fp = fopen(buffer, "w"))) {
 				logmsg(LOG_ERR, "failed to create %s: (%s)", buffer, strerror(errno));
-				stop_ovpn_client(unit);
+				stop_failed_ovpn_client(unit);
 				return;
 			}
 			chmod(buffer, (S_IRUSR | S_IWUSR));
@@ -572,7 +595,7 @@ void start_ovpn_client(int unit)
 			snprintf(buffer, BUF_SIZE, OVPN_DIR"/client%d/static.key", unit);
 			if (f_write_string(buffer, getNVRAMVar("vpnc%d_static", unit), FW_CREATE, 0600) < 0) {
 				logmsg(LOG_ERR, "failed to write %s: (%s)", buffer, strerror(errno));
-				stop_ovpn_client(unit);
+				stop_failed_ovpn_client(unit);
 				return;
 			}
 		}
@@ -588,7 +611,7 @@ void start_ovpn_client(int unit)
 		snprintf(buffer, BUF_SIZE, OVPN_FW_DIR"/client%d-fw.sh", unit);
 		if (!(fp = fopen(buffer, "w"))) {
 			logmsg(LOG_ERR, "failed to create %s: (%s)", buffer, strerror(errno));
-			stop_ovpn_client(unit);
+			stop_failed_ovpn_client(unit);
 			return;
 		}
 
@@ -701,7 +724,7 @@ void start_ovpn_client(int unit)
 
 	if (taskset_ret) {
 		logmsg(LOG_ERR, "starting OpenVPN client%d failed - check configuration ...", unit);
-		stop_ovpn_client(unit);
+		stop_failed_ovpn_client(unit);
 		return;
 	}
 
@@ -721,6 +744,7 @@ void stop_ovpn_client(int unit)
 	if (serialize_restart(buffer, 0))
 		return;
 
+	watchdog_track(buffer, 0);
 	/* Remove cron job */
 	snprintf(buffer, BUF_SIZE, "CheckVPNclient%d", unit);
 	eval("cru", "d", buffer);
@@ -777,6 +801,7 @@ void start_ovpn_server(int unit)
 	if (serialize_restart(buffer, 1))
 		return;
 
+	watchdog_track(buffer, 1);
 	/* Determine interface */
 	snprintf(buffer, BUF_SIZE, "vpns%d_if", unit);
 	if (nvram_contains_word(buffer, "tap"))
@@ -820,7 +845,7 @@ void start_ovpn_server(int unit)
 	if (!atoi(getNVRAMVar("vpns%d_dco", unit))) {
 #endif /* TOMATO64 */
 	if (ovpn_setup_iface(iface, if_type, 1, unit, OVPN_TYPE_SERVER)) {
-		stop_ovpn_server(unit);
+		stop_failed_ovpn_server(unit);
 		return;
 	}
 #ifdef TOMATO64
@@ -831,7 +856,7 @@ void start_ovpn_server(int unit)
 	snprintf(buffer, BUF_SIZE, OVPN_DIR"/server%d/config.ovpn", unit);
 	if (!(fp = fopen(buffer, "w"))) {
 		logmsg(LOG_ERR, "failed to create %s: (%s)", buffer, strerror(errno));
-		stop_ovpn_server(unit);
+		stop_failed_ovpn_server(unit);
 		return;
 	}
 	chmod(buffer, (S_IRUSR | S_IWUSR));
@@ -992,7 +1017,7 @@ void start_ovpn_server(int unit)
 			mkdir(buffer, 0700);
 			if (chdir(buffer) != 0) {
 				logmsg(LOG_ERR, "chdir to %s failed (%s)", buffer, strerror(errno));
-				stop_ovpn_server(unit);
+				stop_failed_ovpn_server(unit);
 				return;
 			}
 
@@ -1000,7 +1025,7 @@ void start_ovpn_server(int unit)
 			ccd_val = strdup(nvram_safe_get(buffer));
 			if (!ccd_val) {
 				logmsg(LOG_ERR, "strdup failed for ccd_val");
-				stop_ovpn_server(unit);
+				stop_failed_ovpn_server(unit);
 				return;
 			}
 			chp = strtok(ccd_val, ">");
@@ -1024,7 +1049,7 @@ void start_ovpn_server(int unit)
 						else {
 							if (!(ccd = fopen(chp, "a"))) {
 								logmsg(LOG_ERR, "failed to create %s: (%s)", chp, strerror(errno));
-								stop_ovpn_server(unit);
+								stop_failed_ovpn_server(unit);
 								return;
 							}
 							chmod(chp, (S_IRUSR | S_IWUSR));
@@ -1184,7 +1209,7 @@ void start_ovpn_server(int unit)
 			snprintf(buffer, BUF_SIZE, OVPN_DIR"/server%d/ca.crt", unit);
 			if (f_write_string(buffer, getNVRAMVar("vpns%d_ca", unit), FW_CREATE, 0600) < 0) {
 				logmsg(LOG_ERR, "failed to write %s: (%s)", buffer, strerror(errno));
-				stop_ovpn_server(unit);
+				stop_failed_ovpn_server(unit);
 				return;
 			}
 		}
@@ -1194,7 +1219,7 @@ void start_ovpn_server(int unit)
 			snprintf(buffer, BUF_SIZE, OVPN_DIR"/server%d/server.key", unit);
 			if (f_write_string(buffer, getNVRAMVar("vpns%d_key", unit), FW_CREATE, 0600) < 0) {
 				logmsg(LOG_ERR, "failed to write %s: (%s)", buffer, strerror(errno));
-				stop_ovpn_server(unit);
+				stop_failed_ovpn_server(unit);
 				return;
 			}
 		}
@@ -1204,7 +1229,7 @@ void start_ovpn_server(int unit)
 			snprintf(buffer, BUF_SIZE, OVPN_DIR"/server%d/server.crt", unit);
 			if (f_write_string(buffer, getNVRAMVar("vpns%d_crt", unit), FW_CREATE, 0600) < 0) {
 				logmsg(LOG_ERR, "failed to write %s: (%s)", buffer, strerror(errno));
-				stop_ovpn_server(unit);
+				stop_failed_ovpn_server(unit);
 				return;
 			}
 		}
@@ -1214,7 +1239,7 @@ void start_ovpn_server(int unit)
 			snprintf(buffer, BUF_SIZE, OVPN_DIR"/server%d/crl.pem", unit);
 			if (f_write_string(buffer, getNVRAMVar("vpns%d_crl", unit), FW_CREATE, 0600) < 0) {
 				logmsg(LOG_ERR, "failed to write %s: (%s)", buffer, strerror(errno));
-				stop_ovpn_server(unit);
+				stop_failed_ovpn_server(unit);
 				return;
 			}
 		}
@@ -1224,7 +1249,7 @@ void start_ovpn_server(int unit)
 			snprintf(buffer, BUF_SIZE, OVPN_DIR"/server%d/dh.pem", unit);
 			if (f_write_string(buffer, getNVRAMVar("vpns%d_dh", unit), FW_CREATE, 0600) < 0) {
 				logmsg(LOG_ERR, "failed to write %s: (%s)", buffer, strerror(errno));
-				stop_ovpn_server(unit);
+				stop_failed_ovpn_server(unit);
 				return;
 			}
 		}
@@ -1236,7 +1261,7 @@ void start_ovpn_server(int unit)
 			snprintf(buffer, BUF_SIZE, OVPN_DIR"/server%d/static.key", unit);
 			if (f_write_string(buffer, getNVRAMVar("vpns%d_static", unit), FW_CREATE, 0600) < 0) {
 				logmsg(LOG_ERR, "failed to write %s: (%s)", buffer, strerror(errno));
-				stop_ovpn_server(unit);
+				stop_failed_ovpn_server(unit);
 				return;
 			}
 		}
@@ -1262,7 +1287,7 @@ void start_ovpn_server(int unit)
 		snprintf(buffer, BUF_SIZE, OVPN_FW_DIR"/server%d-fw.sh", unit);
 		if (!(fp = fopen(buffer, "w"))) {
 			logmsg(LOG_ERR, "failed to create %s: (%s)", buffer, strerror(errno));
-			stop_ovpn_server(unit);
+			stop_failed_ovpn_server(unit);
 			return;
 		}
 		chmod(buffer, (S_IRUSR | S_IWUSR | S_IXUSR));
@@ -1354,7 +1379,7 @@ void start_ovpn_server(int unit)
 		if ((geo_zone > 0) && eval(buffer)) {
 			logmsg(LOG_ERR, "failed to install OpenVPN server%d geoblocking rules", unit);
 			simple_unlock("firewall");
-			stop_ovpn_server(unit);
+			stop_failed_ovpn_server(unit);
 			return;
 		}
 		simple_unlock("firewall");
@@ -1364,7 +1389,7 @@ void start_ovpn_server(int unit)
 		snprintf(buffer, BUF_SIZE, OVPN_FW_DIR"/server%d-fw.sh", unit);
 		if (!(fp = fopen(buffer, "w"))) {
 			logmsg(LOG_ERR, "failed to create %s: (%s)", buffer, strerror(errno));
-			stop_ovpn_server(unit);
+			stop_failed_ovpn_server(unit);
 			return;
 		}
 		fprintf(fp, "#!/bin/sh\n");
@@ -1378,7 +1403,7 @@ void start_ovpn_server(int unit)
 		if (eval(buffer)) {
 			logmsg(LOG_ERR, "failed to install OpenVPN server%d geoblocking rules", unit);
 			simple_unlock("firewall");
-			stop_ovpn_server(unit);
+			stop_failed_ovpn_server(unit);
 			return;
 		}
 		simple_unlock("firewall");
@@ -1400,7 +1425,7 @@ void start_ovpn_server(int unit)
 
 	if (taskset_ret) {
 		logmsg(LOG_ERR, "starting OpenVPN server%d failed - check configuration ...", unit);
-		stop_ovpn_server(unit);
+		stop_failed_ovpn_server(unit);
 		return;
 	}
 
@@ -1420,6 +1445,7 @@ void stop_ovpn_server(int unit)
 	if (serialize_restart(buffer, 0))
 		return;
 
+	watchdog_track(buffer, 0);
 	/* Remove cron job */
 	snprintf(buffer, BUF_SIZE, "CheckVPNserver%d", unit);
 	eval("cru", "d", buffer);

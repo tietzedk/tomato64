@@ -10,17 +10,20 @@
 
 void start_wifi(void)
 {
+	watchdog_track("wifi", 1);
 	eval("start_wifi.sh");
 }
 
 void reload_wifi(void)
 {
+	watchdog_track("wifi", 1);
 	/* Regenerate config and reload via ubus, or fall back to full restart if daemons not running */
 	eval("start_wifi.sh", "reload");
 }
 
 void stop_wifi(void)
 {
+	watchdog_track("wifi", 0);
 	killall_tk_period_wait("relayd", 50);
 	killall_tk_period_wait("netifd", 50);
 	killall_tk_period_wait("hostapd_cli", 50);

@@ -25,6 +25,10 @@
 
 #include "rc.h"
 
+#ifdef TOMATO64
+#include <limits.h>
+#endif
+
 #include <string.h>
 #include <wlutils.h>
 #include <dirent.h>
@@ -41,6 +45,40 @@
 #define LOGMSG_DISABLE		DISABLE_SYSLOG_OSM
 #define LOGMSG_NVDEBUG		"samba_debug"
 
+#ifdef TOMATO64
+static char watchdog_samba_pid_dir[PATH_MAX];
+
+static void watchdog_samba_read_pid_dir(void)
+{
+	FILE *fp;
+	char path[PATH_MAX];
+	int status;
+
+	watchdog_samba_pid_dir[0] = '\0';
+	fp = popen("/usr/bin/testparm -s --parameter-name='pid directory' /etc/samba/smb.conf", "r");
+	if (!fp) {
+		logmsg(LOG_ERR, "samba watchdog: cannot run testparm: %s", strerror(errno));
+		return;
+	}
+	path[0] = '\0';
+	if (fgets(path, sizeof(path), fp))
+		path[strcspn(path, "\r\n")] = '\0';
+	status = pclose(fp);
+	if (status != 0 || path[0] != '/' || strlen(path) + sizeof("/nmbd.pid") > sizeof(path)) {
+		logmsg(LOG_ERR, "samba watchdog: cannot determine the PID directory");
+		return;
+	}
+	strlcpy(watchdog_samba_pid_dir, path, sizeof(watchdog_samba_pid_dir));
+}
+
+static int watchdog_samba_daemon_running(const char *name)
+{
+	char path[PATH_MAX];
+
+	snprintf(path, sizeof(path), "%s/%s.pid", watchdog_samba_pid_dir, name);
+	return watchdog_listener_running(path, name);
+}
+#endif
 
 static void stop_wsdd(void)
 {
@@ -141,6 +179,10 @@ void start_samba(int force)
 	if (serialize_restart("smbd", 1))
 		return;
 
+#ifdef TOMATO64
+	watchdog_samba_pid_dir[0] = '\0';
+#endif
+	watchdog_track("samba", 1);
 	mkdir_if_none(samba_var_dir);
 	mkdir_if_none(samba_dir);
 #ifdef TOMATO64
@@ -393,6 +435,9 @@ void start_samba(int force)
 
 	fclose(fp);
 
+#ifdef TOMATO64
+	watchdog_samba_read_pid_dir();
+#endif
 	/* write smbpasswd */
 #ifdef TOMATO64
 	system("printf \"\\n\\n\" | smbpasswd -a -s nobody");
@@ -461,6 +506,7 @@ void stop_samba(void)
 	if (serialize_restart("smbd", 0))
 		return;
 
+	watchdog_track("samba", 0);
 	stop_wsdd();
 
 	/* stop samba */
@@ -484,3 +530,30 @@ void stop_samba(void)
 	enable_gro(0);
 #endif
 }
+
+#ifdef TOMATO64
+int watchdog_samba_running(void)
+{
+	if (!watchdog_samba_pid_dir[0])
+		return 0;
+	return watchdog_samba_daemon_running("smbd") &&
+	       watchdog_samba_daemon_running("nmbd") &&
+	       pidof("wsdd2") > 0;
+}
+
+void watchdog_start_samba(void)
+{
+	if (!watchdog_samba_pid_dir[0]) {
+		start_samba(1);
+		return;
+	}
+	if (!watchdog_samba_daemon_running("nmbd") &&
+	    eval("nmbd", "-D"))
+		logmsg(LOG_ERR, "samba watchdog: starting nmbd failed");
+	if (!watchdog_samba_daemon_running("smbd") &&
+	    eval("smbd", "-D"))
+		logmsg(LOG_ERR, "samba watchdog: starting smbd failed");
+	if (pidof("wsdd2") <= 0)
+		start_wsdd();
+}
+#endif
