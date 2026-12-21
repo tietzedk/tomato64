@@ -19,6 +19,16 @@
 <link rel="stylesheet" type="text/css" href="tomato.css?r=@GIT_HASH@">
 <% css(); %>
 <script src="tomato.js?r=@GIT_HASH@"></script>
+<style>
+.firewall-matrix-scroll { overflow-x: auto; width: 0; min-width: 100%; }
+table.firewall-service-matrix { min-width: 1050px; }
+table.firewall-nat-matrix { min-width: 360px; }
+.firewall-matrix th { padding: 5px; text-align: center; }
+.firewall-matrix thead th { background-color: var(--tomato-panel-background, transparent); color: inherit; }
+.firewall-matrix tbody th { text-align: left; white-space: nowrap; }
+.firewall-matrix tbody td { text-align: center; }
+.firewall-matrix input[type="text"] { box-sizing: border-box; min-width: 9em; width: 100%; }
+</style>
 
 <script>
 
@@ -26,7 +36,7 @@
 //	<% nvram("block_wan,block_wan_limit,block_wan_limit_icmp,nf_loopback,fw_strict_input,lan_fw_vlan_services,ne_syncookies,DSCP_fix_enable,multicast_pass,multicast_lan,multicast_quickleave,multicast_custom,lan_ifname,udpxy_enable,udpxy_lan,udpxy_stats,udpxy_clients,udpxy_port,udpxy_wanface,ne_snat,emf_enable,force_igmpv2,wan_dhcp_pass,fw_blackhole,tcp_clamp_disable"); %>
 /* TOMATO64-REMOVE-END */
 /* TOMATO64-BEGIN */
-//	<% nvram("block_wan,block_wan_limit,block_wan_limit_icmp,nf_loopback,fw_strict_input,lan_fw_vlan_services,ne_syncookies,DSCP_fix_enable,multicast_pass,multicast_lan,multicast_quickleave,multicast_custom,lan_ifname,udpxy_enable,udpxy_lan,udpxy_stats,udpxy_clients,udpxy_port,udpxy_wanface,ne_snat,emf_enable,force_igmpv2,wan_dhcp_pass,fw_blackhole,tcp_clamp_disable,flow_offloading,wed_offloading,bridger_enable,packet_steering,steering_flows,steering_flows_custom"); %>
+//	<% nvram("block_wan,block_wan_limit,block_wan_limit_icmp,nf_loopback,fw_strict_input,lan_fw_vlan_services,lan_fw_block_tcp,lan_fw_block_udp,ipv6_nat66_vlans,ipv6_snat66_vlans,ne_syncookies,DSCP_fix_enable,multicast_pass,multicast_lan,multicast_quickleave,multicast_custom,lan_ifname,udpxy_enable,udpxy_lan,udpxy_stats,udpxy_clients,udpxy_port,udpxy_wanface,ne_snat,emf_enable,force_igmpv2,wan_dhcp_pass,fw_blackhole,tcp_clamp_disable,flow_offloading,wed_offloading,bridger_enable,packet_steering,steering_flows,steering_flows_custom"); %>
 /* TOMATO64-END */
 
 var cprefix = 'advanced_firewall';
@@ -44,6 +54,23 @@ var vlanServiceOptions = [
 ];
 
 function verifyFields(focused, quiet) {
+	for (var bridgeId = 1; bridgeId <= MAX_BRIDGE_ID; ++bridgeId) {
+		if (nvram['lan'+bridgeId+'_ifname'] != 'br'+bridgeId)
+			continue;
+		var protocols = ['tcp', 'udp'];
+		for (var p = 0; p < protocols.length; ++p) {
+			var protocol = protocols[p];
+			var portField = E('_lan'+bridgeId+'_fw_block_'+protocol);
+			if (portField.value && !v_iptport(portField, quiet))
+				return 0;
+			var slots = portField.value ? portField.value.split(',').reduce(function(n, p) { return n + (p.indexOf('-') >= 0 ? 2 : 1); }, 0) : 0;
+			if (slots > 15) {
+				ferror.set(portField, 'At most 15 ports; each range counts as two', quiet);
+				return 0;
+			}
+			ferror.clear(portField);
+		}
+	}
 /* ICMP */
 	E('_f_icmp_limit').disabled = !E('_f_icmp').checked;
 	E('_f_icmp_limit_icmp').disabled = (!E('_f_icmp').checked || !E('_f_icmp_limit').checked);
@@ -201,6 +228,22 @@ function save() {
 	fom.fw_blackhole.value = fom._f_fw_blackhole.checked ? 1 : 0;
 	fom.tcp_clamp_disable.value = fom._f_tcp_clamp_disable.checked ? 0 : 1;
 
+/* IPV6-BEGIN */
+	var nat66 = Number(nvram.ipv6_nat66_vlans) || 0;
+	var snat66 = Number(nvram.ipv6_snat66_vlans) || 0;
+	for (var bridgeId = 0; bridgeId <= MAX_BRIDGE_ID; ++bridgeId) {
+		var natField = E('_f_nat66_'+bridgeId);
+		var snatField = E('_f_snat66_'+bridgeId);
+		if (!natField || !snatField)
+			continue;
+		var bit = 1 << bridgeId;
+		nat66 = natField.checked ? nat66 | bit : nat66 & ~bit;
+		snat66 = snatField.checked ? snat66 | bit : snat66 & ~bit;
+	}
+	fom.ipv6_nat66_vlans.value = nat66;
+	fom.ipv6_snat66_vlans.value = snat66;
+/* IPV6-END */
+
 /* BCM53XX-BEGIN */
 	if (nvram.flow_offloading == 2 && fom.flow_offloading.value != 2) {
 		if (confirm("Your settings will be saved. A reboot is required for them to take effect. Reboot now? (Cancel: reboot later)")) {
@@ -291,6 +334,10 @@ for (var i = 0; i <= MAX_BRIDGE_ID; ++i) {
 <input type="hidden" name="wan_dhcp_pass">
 <input type="hidden" name="fw_blackhole">
 <input type="hidden" name="tcp_clamp_disable">
+<!-- IPV6-BEGIN -->
+<input type="hidden" name="ipv6_nat66_vlans">
+<input type="hidden" name="ipv6_snat66_vlans">
+<!-- IPV6-END -->
 <script>
 for (var bridgeId = 1; bridgeId <= MAX_BRIDGE_ID; ++bridgeId)
 	W('<input type="hidden" name="lan'+bridgeId+'_fw_vlan_services">');
@@ -318,29 +365,69 @@ for (var bridgeId = 1; bridgeId <= MAX_BRIDGE_ID; ++bridgeId)
 			{ title: 'Bridge Gateway Isolation', name: 'fw_strict_input', type: 'select', options: [[0,'Disabled'],[1,'Enabled']], value: nvram.fw_strict_input, suffix: ' &nbsp;<small>Blocks devices from accessing gateway IPs on other bridges<\/small>' }
 		];
 
-		for (var bridgeId = 1; bridgeId <= MAX_BRIDGE_ID; ++bridgeId) {
-			if (nvram['lan'+bridgeId+'_ifname'] != 'br'+bridgeId)
-				continue;
-
-			var serviceKey = 'lan'+bridgeId+'_fw_vlan_services';
-			var services = parseInt(nvram[serviceKey] || 0, 10) || 0;
-			firewallFields.push({ title: 'LAN'+bridgeId+' (br'+bridgeId+') services to block', suffix: ' &nbsp;<small>Only applies when Bridge Gateway Isolation is enabled and Admin Access is disabled for this VLAN; DNS and DHCP are excluded<\/small>' });
-			for (var service = 0; service < vlanServiceOptions.length; ++service) {
-				var option = vlanServiceOptions[service];
-				firewallFields.push({
-					title: 'Block '+option.title,
-					indent: 2,
-					name: 'f_fw_vlan'+bridgeId+'_'+option.id,
-					type: 'checkbox',
-					value: (services & option.bit) != 0,
-					suffix: option.id == 'upnp' ? ' &nbsp;<small>If upnp_port is 0, miniupnpd uses an automatic HTTP control port that cannot be matched by this filter<\/small>' : undefined
-				});
-			}
-		}
-
 		createFieldTable('', firewallFields);
 	</script>
 </div>
+
+<div class="section-title">Router Service Blocking by LAN</div>
+<div class="section">
+	<small>Service selections apply only when Bridge Gateway Isolation is enabled and Admin Access is disabled for the LAN; DNS and DHCP are excluded. Additional port blocks apply independently. An automatically assigned UPnP HTTP control port cannot be matched. Scroll horizontally to see all columns.</small>
+	<div class="firewall-matrix-scroll" role="region" aria-label="Scroll router service blocking matrix" tabindex="0">
+		<script>
+			W('<table class="tomato-grid firewall-matrix firewall-service-matrix" aria-label="Router service blocking by LAN"><thead><tr class="header"><th scope="col">LAN<\/th>');
+			for (var service = 0; service < vlanServiceOptions.length; ++service)
+				W('<th scope="col">'+escapeHTML(vlanServiceOptions[service].title)+'<\/th>');
+			W('<th scope="col">Additional TCP ports<\/th><th scope="col">Additional UDP ports<\/th><\/tr><\/thead><tbody>');
+			var serviceRows = 0;
+			for (var bridgeId = 1; bridgeId <= MAX_BRIDGE_ID; ++bridgeId) {
+				if (nvram['lan'+bridgeId+'_ifname'] != 'br'+bridgeId)
+					continue;
+				++serviceRows;
+				var services = parseInt(nvram['lan'+bridgeId+'_fw_vlan_services'] || 0, 10) || 0;
+				W('<tr><th scope="row">LAN'+bridgeId+' (br'+bridgeId+')<\/th>');
+				for (var service = 0; service < vlanServiceOptions.length; ++service) {
+					var option = vlanServiceOptions[service];
+					var fieldName = 'f_fw_vlan'+bridgeId+'_'+option.id;
+					W('<td><input type="checkbox" name="'+fieldName+'" id="_'+fieldName+'" aria-label="Block '+escapeHTML(option.title)+' on LAN'+bridgeId+'"'+((services & option.bit) ? ' checked="checked"' : '')+' onchange="verifyFields(this, 1)"><\/td>');
+				}
+				var protocols = ['tcp', 'udp'];
+				for (var p = 0; p < protocols.length; ++p) {
+					var protocol = protocols[p];
+					var key = 'lan'+bridgeId+'_fw_block_'+protocol;
+					W('<td><input type="text" name="'+key+'" id="_'+key+'" aria-label="Additional '+protocol.toUpperCase()+' ports to block on LAN'+bridgeId+'" value="'+escapeHTML(nvram[key] || '')+'" maxlength="128" onchange="verifyFields(this, 1)"><\/td>');
+				}
+				W('<\/tr>');
+			}
+			if (!serviceRows)
+				W('<tr><td colspan="'+(vlanServiceOptions.length + 3)+'">No additional LANs configured.<\/td><\/tr>');
+			W('<\/tbody><\/table>');
+		</script>
+	</div>
+</div>
+
+<!-- IPV6-BEGIN -->
+<div class="section-title">IPv6 NAT</div>
+<div class="section">
+	<div class="firewall-matrix-scroll" role="region" aria-label="Scroll IPv6 NAT matrix" tabindex="0">
+		<script>
+			W('<table class="tomato-grid firewall-matrix firewall-nat-matrix" aria-label="IPv6 NAT by LAN"><thead><tr class="header"><th scope="col">LAN<\/th><th scope="col">WAN masquerading<\/th><th scope="col">Same-subnet SNAT<\/th><\/tr><\/thead><tbody>');
+			var natRows = 0;
+			for (var bridgeId = 0; bridgeId <= MAX_BRIDGE_ID; ++bridgeId) {
+				if (!nvram['lan'+(bridgeId || '')+'_ifname'])
+					continue;
+				++natRows;
+				W('<tr><th scope="row">LAN'+bridgeId+'<\/th>');
+				W('<td><input type="checkbox" name="f_nat66_'+bridgeId+'" id="_f_nat66_'+bridgeId+'" aria-label="LAN'+bridgeId+' WAN masquerading"'+((nvram.ipv6_nat66_vlans & (1 << bridgeId)) ? ' checked="checked"' : '')+' onchange="verifyFields(this, 1)"><\/td>');
+				W('<td><input type="checkbox" name="f_snat66_'+bridgeId+'" id="_f_snat66_'+bridgeId+'" aria-label="LAN'+bridgeId+' same-subnet SNAT"'+((nvram.ipv6_snat66_vlans & (1 << bridgeId)) ? ' checked="checked"' : '')+' onchange="verifyFields(this, 1)"><\/td><\/tr>');
+			}
+			if (!natRows)
+				W('<tr><td colspan="3">No LANs configured.<\/td><\/tr>');
+			W('<\/tbody><\/table>');
+		</script>
+	</div>
+	<small>Both options use a current WAN IPv6 address. IPv6 forwarding is briefly blocked and existing IPv6 connections are cleared when the firewall or addresses change. IPv6 flow offloading is disabled. Traffic is blocked if the required WAN address or VLAN prefix is unavailable. Custom scripts must not flush IPv6 raw rules during firewall startup or remove managed IPv6 NAT and forwarding rules afterward.</small>
+</div>
+<!-- IPV6-END -->
 
 /* TOMATO64-WIFI-BEGIN */
 <div class="section-title">Routing/NAT Offloading</div>
@@ -442,8 +529,37 @@ for (var bridgeId = 1; bridgeId <= MAX_BRIDGE_ID; ++bridgeId)
 <div class="section" id="sesdiv_notes" style="display:none">
 	<i>Firewall:</i><br>
 	<ul>
+		<li><b>WAN interfaces respond to Ping and Traceroute</b> - Allow these probes to the router from the WAN. Optionally limit the number of requests per second.</li>
+		<li><b>Enable TCP SYN cookies</b> - Help protect the router against TCP SYN floods. <b>Enable DSCP Fix</b> resets incoming DSCP markings for connections affected by incorrect markings.</li>
 		<li><b>Allow DHCP spoofing</b> - Accept/process packets from DHCP servers whose IP is different from the one advertised within the DHCP messages. This is often categorized as an attack (DHCP spoofing) but could be a genuine scenario in some rare cases. Enabling the option lowers the security level.</li>
 		<li><b>Smart MTU black hole detection</b> - Read more <a href="https://blog.cloudflare.com/path-mtu-discovery-in-practice/" class="new_window">HERE</a>.</li>
+		<li><b>TCP MSS Clamping</b> - Adjust the TCP maximum segment size to the path MTU for forwarded connections, which can help when packets are too large for a WAN or VPN link.</li>
+		<li><b>Bridge Gateway Isolation</b> - Prevent clients on one LAN from accessing the router's IPv4 gateway addresses on other LANs. It does not configure access between clients on different LANs; use <a href="advanced-access.asp">Advanced &gt; LAN Access</a> for those rules.</li>
+		<li><b>LANx services to block</b> - Select router services to block for that LAN. These selections apply only when Bridge Gateway Isolation is enabled and Admin Access is disabled for that LAN. Under those conditions, the router's web administration and SSH ports are also blocked; DNS and DHCP are excluded from these service selections. An automatically assigned UPnP HTTP control port cannot be matched.</li>
+		<li><b>Additional router TCP/UDP ports to block</b> - Block access to the specified router ports from that LAN, regardless of Bridge Gateway Isolation or Admin Access. These fields affect IPv4 and IPv6 input to the router, not traffic forwarded to other devices. Enter up to 10 comma-separated ports or ranges, for example <code>22,80,17500-17600</code>. Each field supports 15 slots: a port uses one slot and a range uses two. Leave a field empty to add no extra blocks for that protocol.</li>
+	</ul>
+<!-- IPV6-BEGIN -->
+	<i>IPv6 NAT:</i><br>
+	<ul>
+		<li><b>LANx WAN masquerading</b> - Replace the source IPv6 address of traffic forwarded from the selected LAN to the WAN with a current WAN IPv6 address. This hides the original source address from the destination, but does not replace firewall access rules.</li>
+		<li><b>LANx same-subnet SNAT</b> - Replace the source address with a current WAN IPv6 address for traffic routed through the router between addresses in the same LAN prefix. This can make replies return through the router for destination NAT reflection. It does not affect traffic sent directly between devices.</li>
+		<li>The two options are independent and can be selected separately for each LAN. For destination NAT reflection, also add a rule for the clients' LAN under <a href="forward-basic-ipv6.asp">Port Forwarding &gt; Basic IPv6</a>.</li>
+		<li>Both options require a usable WAN IPv6 address; same-subnet SNAT also requires a usable LAN prefix. If either is unavailable, traffic is blocked to avoid forwarding it untranslated. When the prefix is unavailable for same-subnet SNAT, IPv6 forwarding to that LAN is blocked.</li>
+		<li>Address changes trigger a firewall rebuild. IPv6 forwarding is briefly blocked and existing IPv6 connections are cleared during the rebuild; IPv6 flow offloading is disabled while either option is enabled. If a failure disables IPv6 forwarding, check the firewall notice and system log; a reboot may be required.</li>
+		<li>Custom firewall scripts must not flush IPv6 raw rules during firewall startup or remove managed IPv6 NAT and forwarding rules afterward.</li>
+	</ul>
+<!-- IPV6-END -->
+/* TOMATO64-WIFI-BEGIN */
+	<i>Routing/NAT Offloading and Packet Steering:</i><br>
+	<ul>
+		<li><b>Flow offloading type</b> - Choose whether supported routed flows use software or hardware acceleration. <b>Bridge offloading</b>, where available, accelerates traffic between devices on the same LAN bridge. <b>Wireless Ethernet Dispatch (WED)</b>, where available, requires hardware flow offloading or bridge offloading and may require a reboot when changed.</li>
+		<li><b>Packet Steering</b> - Distribute packet processing across CPUs; performance depends on the device and workload. <b>Steering Flows (RPS)</b> controls flows for services running on the router, not forwarded traffic.</li>
+	</ul>
+/* TOMATO64-WIFI-END */
+	<i>NAT:</i><br>
+	<ul>
+		<li><b>NAT loopback</b> - Controls whether LAN clients can use the router's WAN IPv4 address to reach services via the router. <b>All</b> permits loopback generally, <b>Forwarded Only</b> limits it to forwarded ports, and <b>Disabled</b> disables loopback.</li>
+		<li><b>NAT target</b> - Select the IPv4 source NAT method. MASQUERADE uses the outgoing interface address, while SNAT uses the WAN address determined when the firewall is built. Where available, FULLCONENAT uses full-cone mapping for UDP; other protocols behave like MASQUERADE.</li>
 	</ul>
 <!-- PROXY-BEGIN -->
 	<i>IGMP proxy:</i><br>

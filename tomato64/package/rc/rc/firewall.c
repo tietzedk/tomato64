@@ -33,6 +33,15 @@
 #include <stdarg.h>
 #include <arpa/inet.h>
 #include <sys/file.h>
+#ifdef TCONFIG_IPV6
+#include <ifaddrs.h>
+#include <linux/if_addr.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <linux/netfilter/nfnetlink.h>
+#include <linux/netfilter/nfnetlink_conntrack.h>
+#include <sys/socket.h>
+#endif
 
 
 static int web_lanport;
@@ -54,6 +63,18 @@ static int can_enable_fastnat;
 static int geozones4_ready;
 #ifdef TCONFIG_IPV6
 static int geozones6_ready;
+static int ipv6_dnat_filter_ok;
+#define IPV6_NAT_LABEL 127
+#define IPV6_NAT_MAX_PREFIXES 128
+struct ipv6_nat_prefix {
+	unsigned int bridge;
+	unsigned int length;
+	char network[INET6_ADDRSTRLEN];
+};
+static struct ipv6_nat_prefix ipv6_nat_prefixes[IPV6_NAT_MAX_PREFIXES];
+static unsigned int ipv6_nat_prefix_count, ipv6_nat_mask, ipv6_snat_mask, ipv6_snat_ready;
+static char ipv6_nat_wanaddr[INET6_ADDRSTRLEN];
+static int ipv6_nat_rebuilding;
 #endif
 static int geozones_loaded;
 static int wanfaces_initialized;
@@ -794,7 +815,7 @@ int ipt_ndpi_inprogress(const char *v, char *opt, const size_t buf_sz)
 #endif /* TOMATO64 */
 
 /*
- * Remove existing cstats ipt_account rules from the live FORWARD chain.
+ * Remove existing cstats ipt_account rules from the live forwarding chains.
  *
  * This is used as a narrow fallback after iptables-restore fails while
  * cstats is enabled. It handles stale ipt_account state after LAN
@@ -802,8 +823,8 @@ int ipt_ndpi_inprogress(const char *v, char *opt, const size_t buf_sz)
  * may still be associated with an old --aaddr network.
  *
  * The function intentionally avoids shell pipelines. It dumps the current
- * filter table with iptables-save, parses FORWARD rules in C, and deletes
- * only rules matching "-m account" with LAN account names: lan, lan1, ...
+ * filter table with iptables-save and deletes only forwarding-chain rules
+ * matching "-m account" with LAN account names: lan, lan1, ...
  */
 static void ipt_account_cleanup(void)
 {
@@ -867,7 +888,14 @@ static void ipt_account_cleanup(void)
 		if (argc < 6)
 			continue;
 
-		if ((strcmp(argv[0], "-A") != 0) || (strcmp(argv[1], "FORWARD") != 0))
+		if (strcmp(argv[0], "-A") != 0)
+			continue;
+		if (strcmp(argv[1], "FORWARD") != 0
+#ifdef TCONFIG_OPENVPN
+		    && (strncmp(argv[1], "OVPNS", 5) != 0 || argv[1][5] < '1' ||
+		        argv[1][5] > '0' + OVPN_SERVER_MAX || argv[1][6] != '\0')
+#endif
+		    )
 			continue;
 
 		have_account = 0;
@@ -905,7 +933,7 @@ static void ipt_account_cleanup(void)
 
 		del_argv[0] = "iptables";
 		del_argv[1] = "-D";
-		del_argv[2] = "FORWARD";
+		del_argv[2] = argv[1];
 
 		n = 3;
 		for (i = 2; i < argc; i++)
@@ -920,7 +948,7 @@ static void ipt_account_cleanup(void)
 	unlink(tmp);
 }
 
-static void ipt_account(void) {
+static void ipt_account(const char *chain) {
 	struct in_addr ipaddr, netmask, network;
 	char key[32], lanN[12];
 	char netaddrnetmask[] = "255.255.255.255/255.255.255.255 ";
@@ -940,7 +968,7 @@ static void ipt_account(void) {
 			snprintf(netaddrnetmask, sizeof(netaddrnetmask), "%s/%s", inet_ntoa(network), netmask_str);
 
 			/* ipv4 only */
-			ipt_write("-A FORWARD -m account --aaddr %s --aname %s\n", netaddrnetmask, lanN);
+			ipt_write("-A %s -m account --aaddr %s --aname %s\n", chain, netaddrnetmask, lanN);
 		}
 	}
 }
@@ -1158,6 +1186,8 @@ static void raw_table(void)
 		ip6t_write("*raw\n"
 		           ":PREROUTING ACCEPT [0:0]\n"
 		           ":OUTPUT ACCEPT [0:0]\n");
+	if (ipv6_enabled && ipv6_nat_rebuilding)
+		ip6t_write("-A PREROUTING -m comment --comment t64-ipv6-nat-hold -j DROP\n");
 #endif
 
 	write_global_geozone_block_rules();
@@ -1191,6 +1221,387 @@ static void raw_table(void)
 #endif
 }
 #endif /* TOMATO64 */
+
+#ifdef TCONFIG_IPV6
+static int ipv6_nat_address_flags(const char *ifname, const struct in6_addr *address, unsigned int *flags)
+{
+	char encoded[33], entry[33], device[IFNAMSIZ];
+	unsigned int i, index, prefix, scope, found_flags;
+	FILE *fp;
+
+	for (i = 0; i < sizeof(address->s6_addr); i++)
+		snprintf(encoded + i * 2, sizeof(encoded) - i * 2, "%02x", address->s6_addr[i]);
+	fp = fopen("/proc/net/if_inet6", "r");
+	if (!fp)
+		return 0;
+	while (fscanf(fp, "%32s %x %x %x %x %15s", entry, &index, &prefix, &scope,
+	              &found_flags, device) == 6) {
+		if (!strcmp(entry, encoded) && !strcmp(device, ifname)) {
+			*flags = found_flags;
+			fclose(fp);
+			return 1;
+		}
+	}
+	fclose(fp);
+	return 0;
+}
+
+static void prepare_ipv6_nat(void)
+{
+	struct ifaddrs *list, *ifa;
+	struct in6_addr network;
+	const struct in6_addr *addr, *mask;
+	unsigned int br, i, bit, length, seen_zero, j, flags, invalid_prefixes = 0;
+	int wan_is_ula = 0;
+
+	ipv6_nat_mask = nvram_get_int("ipv6_nat66_vlans");
+	ipv6_snat_mask = nvram_get_int("ipv6_snat66_vlans");
+	ipv6_snat_ready = ipv6_nat_prefix_count = 0;
+	ipv6_nat_wanaddr[0] = '\0';
+	if (!ipv6_enabled || !(ipv6_nat_mask | ipv6_snat_mask))
+		return;
+	if (getifaddrs(&list) != 0) {
+		syslog(LOG_ERR, "IPv6 NAT: cannot read interface addresses: %s", strerror(errno));
+		return;
+	}
+	for (ifa = list; ifa; ifa = ifa->ifa_next) {
+		if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET6)
+			continue;
+		addr = &((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr;
+		if (IN6_IS_ADDR_UNSPECIFIED(addr) || IN6_IS_ADDR_LOOPBACK(addr) ||
+		    IN6_IS_ADDR_LINKLOCAL(addr) || IN6_IS_ADDR_MULTICAST(addr))
+			continue;
+		if (!ipv6_nat_address_flags(ifa->ifa_name, addr, &flags)) {
+			syslog(LOG_WARNING, "IPv6 NAT: cannot verify address on %s", ifa->ifa_name);
+			for (br = 0; br < BRIDGE_COUNT; br++)
+				if ((ipv6_snat_mask & (1U << br)) && !strcmp(ifa->ifa_name, lanface[br]))
+					invalid_prefixes |= 1U << br;
+			continue;
+		}
+		if (flags & (IFA_F_TENTATIVE | IFA_F_DADFAILED))
+			continue;
+		if (!strcmp(ifa->ifa_name, wan6face)) {
+			int ula = (addr->s6_addr[0] & 0xfe) == 0xfc;
+			if (!(flags & IFA_F_DEPRECATED) &&
+			    (!ipv6_nat_wanaddr[0] || (wan_is_ula && !ula))) {
+				if (inet_ntop(AF_INET6, addr, ipv6_nat_wanaddr, sizeof(ipv6_nat_wanaddr)))
+					wan_is_ula = ula;
+			}
+		}
+		for (br = 0; br < BRIDGE_COUNT; br++) {
+			if (!(ipv6_snat_mask & (1U << br)) || !*lanface[br] ||
+			    strcmp(ifa->ifa_name, lanface[br]) || !ifa->ifa_netmask)
+				continue;
+			mask = &((struct sockaddr_in6 *)ifa->ifa_netmask)->sin6_addr;
+			length = seen_zero = 0;
+			for (i = 0; i < sizeof(network.s6_addr); i++) {
+				network.s6_addr[i] = addr->s6_addr[i] & mask->s6_addr[i];
+				for (bit = 0x80; bit; bit >>= 1) {
+					if (mask->s6_addr[i] & bit) {
+						if (seen_zero)
+							goto invalid_mask;
+						length++;
+					}
+					else
+						seen_zero = 1;
+				}
+			}
+			if (!length)
+				goto invalid_mask;
+			if (ipv6_nat_prefix_count == IPV6_NAT_MAX_PREFIXES) {
+				syslog(LOG_ERR, "IPv6 NAT: too many LAN prefixes");
+				ipv6_nat_prefix_count = ipv6_snat_ready = 0;
+				freeifaddrs(list);
+				return;
+			}
+			{
+				char text[INET6_ADDRSTRLEN];
+				if (!inet_ntop(AF_INET6, &network, text, sizeof(text)))
+					goto invalid_mask;
+				for (j = 0; j < ipv6_nat_prefix_count; j++)
+					if (ipv6_nat_prefixes[j].bridge == br &&
+					    ipv6_nat_prefixes[j].length == length &&
+					    !strcmp(ipv6_nat_prefixes[j].network, text))
+						break;
+				if (j == ipv6_nat_prefix_count) {
+					ipv6_nat_prefixes[j].bridge = br;
+					ipv6_nat_prefixes[j].length = length;
+					strlcpy(ipv6_nat_prefixes[j].network, text, sizeof(ipv6_nat_prefixes[j].network));
+					ipv6_nat_prefix_count++;
+				}
+				ipv6_snat_ready |= 1U << br;
+			}
+			break;
+invalid_mask:
+			invalid_prefixes |= 1U << br;
+			syslog(LOG_ERR, "IPv6 NAT: invalid prefix on %s", ifa->ifa_name);
+		}
+	}
+	freeifaddrs(list);
+	ipv6_snat_ready &= ~invalid_prefixes;
+	if (!*ipv6_nat_wanaddr)
+		ipv6_snat_ready = 0;
+	if (!valid_ifname(wan6face) || !*ipv6_nat_wanaddr)
+		syslog(LOG_WARNING, "IPv6 NAT: no usable WAN address; selected traffic will be blocked");
+	if (ipv6_snat_mask & ~ipv6_snat_ready)
+		syslog(LOG_WARNING, "IPv6 NAT: some selected VLAN prefixes are unavailable; forwarding to them will be blocked");
+}
+
+static void ipv6_nat_mangle(int insert)
+{
+	unsigned int br, i;
+
+	if (!ipv6_enabled)
+		return;
+	for (br = 0; br < BRIDGE_COUNT; br++)
+		if ((ipv6_nat_mask & (1U << br)) && valid_ifname(lanface[br]) &&
+		    valid_ifname(wan6face) && *ipv6_nat_wanaddr)
+			ip6t_write("-%c FORWARD -i %s -o %s -m conntrack --ctdir ORIGINAL -m connlabel --label %d --set\n",
+			           insert ? 'I' : 'A', lanface[br], wan6face, IPV6_NAT_LABEL);
+	for (i = 0; i < ipv6_nat_prefix_count; i++) {
+		struct ipv6_nat_prefix *p = &ipv6_nat_prefixes[i];
+		if (!(ipv6_snat_ready & (1U << p->bridge)) || !valid_ifname(lanface[p->bridge]))
+			continue;
+		ip6t_write("-%c FORWARD -o %s -s %s/%u -d %s/%u -m conntrack --ctdir ORIGINAL -m connlabel --label %d --set\n",
+		           insert ? 'I' : 'A', lanface[p->bridge], p->network, p->length, p->network, p->length, IPV6_NAT_LABEL);
+	}
+}
+
+static void ipv6_nat_guard(int insert)
+{
+	unsigned int br, i, j;
+
+	if (!ipv6_enabled || !(ipv6_nat_mask | ipv6_snat_mask))
+		return;
+	ip6t_write(":T64V6_NAT_GUARD - [0:0]\n"
+	           ":T64V6_NAT_SCOPE - [0:0]\n"
+	           "-A T64V6_NAT_GUARD -m conntrack --ctstate SNAT -j RETURN\n"
+	           "-A T64V6_NAT_GUARD -m conntrack ! --ctstatus CONFIRMED -m connlabel --label %d -j RETURN\n"
+	           "-A T64V6_NAT_GUARD -j DROP\n", IPV6_NAT_LABEL);
+	for (br = 0; br < BRIDGE_COUNT; br++) {
+		if (!valid_ifname(lanface[br]))
+			continue;
+		if (ipv6_nat_mask & (1U << br)) {
+			if (valid_ifname(wan6face) && *ipv6_nat_wanaddr)
+				ip6t_write("-%c FORWARD -i %s -o %s -m conntrack --ctdir ORIGINAL -j T64V6_NAT_GUARD\n",
+				           insert ? 'I' : 'A', lanface[br], wan6face);
+			else if (valid_ifname(wan6face))
+				ip6t_write("-%c FORWARD -i %s -o %s -j DROP\n",
+				           insert ? 'I' : 'A', lanface[br], wan6face);
+			else
+				ip6t_write("-%c FORWARD -i %s -j DROP\n", insert ? 'I' : 'A', lanface[br]);
+		}
+		if (ipv6_snat_mask & (1U << br)) {
+			if (ipv6_snat_ready & (1U << br))
+				ip6t_write("-%c FORWARD -o %s -m conntrack --ctdir ORIGINAL -j T64V6_NAT_SCOPE\n",
+				           insert ? 'I' : 'A', lanface[br]);
+			else
+				ip6t_write("-%c FORWARD -o %s -j DROP\n", insert ? 'I' : 'A', lanface[br]);
+		}
+	}
+	for (i = 0; i < ipv6_nat_prefix_count; i++) {
+		struct ipv6_nat_prefix *p = &ipv6_nat_prefixes[i];
+		if (!(ipv6_snat_ready & (1U << p->bridge)) || !valid_ifname(lanface[p->bridge]))
+			continue;
+		ip6t_write("-A T64V6_NAT_SCOPE -o %s -s %s/%u -d %s/%u -j T64V6_NAT_GUARD\n",
+		           lanface[p->bridge], p->network, p->length, p->network, p->length);
+	}
+	for (i = 0; i < ipv6_nat_prefix_count; i++) {
+		struct ipv6_nat_prefix *p = &ipv6_nat_prefixes[i];
+		if (!(ipv6_snat_ready & (1U << p->bridge)) || !valid_ifname(lanface[p->bridge]))
+			continue;
+		for (j = 0; j < ipv6_nat_prefix_count; j++) {
+			struct ipv6_nat_prefix *q = &ipv6_nat_prefixes[j];
+			if (i == j || q->bridge != p->bridge)
+				continue;
+			ip6t_write("-A T64V6_NAT_SCOPE -o %s -s %s/%u -d %s/%u -j RETURN\n",
+			           lanface[p->bridge], p->network, p->length, q->network, q->length);
+		}
+	}
+	/* Guard unknown routes and sources reachable through this LAN. */
+	for (br = 0; br < BRIDGE_COUNT; br++) {
+		if ((ipv6_snat_ready & (1U << br)) && valid_ifname(lanface[br])) {
+			ip6t_write("-A T64V6_NAT_SCOPE -o %s -m addrtype --src-type UNREACHABLE -j T64V6_NAT_GUARD\n",
+			           lanface[br]);
+			ip6t_write("-A T64V6_NAT_SCOPE -o %s -m addrtype --src-type UNICAST "
+			           "-m addrtype ! --src-type UNREACHABLE --limit-iface-out -j T64V6_NAT_GUARD\n",
+			           lanface[br]);
+		}
+	}
+}
+
+static int ipv6_nat_hold(int add)
+{
+	char *action = add ? "-I" : "-D";
+	int ok = eval("ip6tables", "-w", "5", "-t", "raw", action, "PREROUTING",
+	              "-m", "comment", "--comment", "t64-ipv6-nat-hold", "-j", "DROP") == 0;
+	if (!ok)
+		syslog(LOG_CRIT, "IPv6 NAT: cannot %s temporary forwarding blocks", add ? "install" : "remove");
+	return ok;
+}
+
+static void ipv6_nat_stop_forwarding(void)
+{
+	if (f_write_string("/var/run/t64-ipv6-nat-blocked", "1", FW_CREATE, 0600) < 0)
+		syslog(LOG_CRIT, "IPv6 NAT: cannot record forwarding failure");
+	if (f_write_procsysnet("ipv6/conf/all/forwarding", "0") < 0)
+		syslog(LOG_CRIT, "IPv6 NAT: unable to disable IPv6 forwarding: %s", strerror(errno));
+}
+
+static int ipv6_nat_flush_conntrack(void)
+{
+	struct {
+		struct nlmsghdr header;
+		struct nfgenmsg msg;
+	} req;
+	struct sockaddr_nl kernel;
+	struct timeval timeout = { 5, 0 };
+	char buf[4096];
+	struct nlmsghdr *reply;
+	int fd, n, result = 0;
+
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
+	if (fd < 0)
+		goto fail;
+	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0)
+		goto close_fail;
+	memset(&req, 0, sizeof(req));
+	req.header.nlmsg_len = NLMSG_LENGTH(sizeof(req.msg));
+	req.header.nlmsg_type = (NFNL_SUBSYS_CTNETLINK << 8) | IPCTNL_MSG_CT_DELETE;
+	req.header.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+	req.header.nlmsg_seq = 1;
+	req.msg.nfgen_family = AF_INET6;
+	req.msg.version = NFNETLINK_V0;
+	memset(&kernel, 0, sizeof(kernel));
+	kernel.nl_family = AF_NETLINK;
+	if (sendto(fd, &req, req.header.nlmsg_len, 0, (struct sockaddr *)&kernel, sizeof(kernel)) < 0)
+		goto close_fail;
+	do {
+		n = recv(fd, buf, sizeof(buf), 0);
+	} while (n < 0 && errno == EINTR);
+	if (n < 0)
+		goto close_fail;
+	for (reply = (struct nlmsghdr *)buf; NLMSG_OK(reply, n); reply = NLMSG_NEXT(reply, n)) {
+		if (reply->nlmsg_seq == 1 && reply->nlmsg_type == NLMSG_ERROR &&
+		    reply->nlmsg_len >= NLMSG_LENGTH(sizeof(struct nlmsgerr))) {
+			struct nlmsgerr *error = NLMSG_DATA(reply);
+			if (error->error) {
+				errno = -error->error;
+				goto close_fail;
+			}
+			result = 1;
+			break;
+		}
+	}
+	if (!result) {
+		errno = EPROTO;
+		goto close_fail;
+	}
+	close(fd);
+	return 1;
+close_fail:
+	{
+		int saved_errno = errno;
+		close(fd);
+		errno = saved_errno;
+	}
+fail:
+	syslog(LOG_CRIT, "IPv6 NAT: cannot clear existing connections: %s", strerror(errno));
+	return 0;
+}
+
+static int start_ipv6_nat_watch(void)
+{
+	char *pidfile = "/var/run/ipv6-nat-watch.pid";
+
+	if (kill_pidfile_s(pidfile, 0) == 0 && pidof("ipv6-nat-watch") > 0)
+		return 1;
+	unlink(pidfile);
+	xstart("ipv6-nat-watch");
+	if (f_wait_exists(pidfile, 5) && kill_pidfile_s(pidfile, 0) == 0)
+		return 1;
+	syslog(LOG_CRIT, "IPv6 NAT: address monitor did not start");
+	return 0;
+}
+
+int ipv6_nat_watch_main(int argc, char **argv)
+{
+	struct sockaddr_nl addr;
+	struct timeval timeout = { 10, 0 };
+	struct nlmsghdr *msg;
+	char buffer[8192], ifname[IFNAMSIZ], key[32], pid[16];
+	int fd, n, lockfd, changed;
+	unsigned int br;
+
+	(void)argc;
+	(void)argv;
+	lockfd = open("/var/run/ipv6-nat-watch.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	if (lockfd < 0 || flock(lockfd, LOCK_EX | LOCK_NB) != 0)
+		return 1;
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+	if (fd < 0)
+		goto fail;
+	memset(&addr, 0, sizeof(addr));
+	addr.nl_family = AF_NETLINK;
+	addr.nl_groups = RTMGRP_IPV6_IFADDR;
+	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+	    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0)
+		goto close_fail;
+	snprintf(pid, sizeof(pid), "%ld", (long)getpid());
+	if (f_write_string("/var/run/ipv6-nat-watch.pid", pid, FW_CREATE, 0644) < 0)
+		goto close_fail;
+
+	for (;;) {
+		n = recv(fd, buffer, sizeof(buffer), 0);
+		if (n < 0) {
+			if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+				continue;
+			if (errno == ENOBUFS) {
+				syslog(LOG_WARNING, "IPv6 NAT: address events lost; rebuilding firewall");
+				restart_firewall();
+				continue;
+			}
+			goto close_fail;
+		}
+		if (!ipv6_enabled() || !(nvram_get_int("ipv6_nat66_vlans") | nvram_get_int("ipv6_snat66_vlans")))
+			continue;
+		changed = 0;
+		for (msg = (struct nlmsghdr *)buffer; NLMSG_OK(msg, n); msg = NLMSG_NEXT(msg, n)) {
+			struct ifaddrmsg *ifa;
+			if ((msg->nlmsg_type != RTM_NEWADDR && msg->nlmsg_type != RTM_DELADDR) ||
+			    msg->nlmsg_len < NLMSG_LENGTH(sizeof(*ifa)))
+				continue;
+			ifa = NLMSG_DATA(msg);
+			if (ifa->ifa_family != AF_INET6)
+				continue;
+			if (!if_indextoname(ifa->ifa_index, ifname) || !strcmp(ifname, get_wan6face())) {
+				changed = 1;
+				break;
+			}
+			for (br = 0; br < BRIDGE_COUNT; br++) {
+				if ((nvram_get_int("ipv6_snat66_vlans") & (1U << br)) &&
+				    !strcmp(ifname, bridge_nvram_get(br, "ifname", key, sizeof(key)))) {
+					changed = 1;
+					break;
+				}
+			}
+			if (changed)
+				break;
+		}
+		if (changed)
+			restart_firewall();
+	}
+close_fail:
+	close(fd);
+fail:
+	syslog(LOG_CRIT, "IPv6 NAT: address monitor failed: %s", strerror(errno));
+	notice_set("ip6tables", "IPv6 NAT address monitoring failed; IPv6 forwarding is blocked.");
+	ipv6_nat_stop_forwarding();
+	unlink("/var/run/ipv6-nat-watch.pid");
+	close(lockfd);
+	return 1;
+}
+#endif
 
 static void mangle_table(void)
 {
@@ -1330,6 +1741,9 @@ static void mangle_table(void)
 
 	ipt_routerpolicy();
 
+#ifdef TCONFIG_IPV6
+	ipv6_nat_mangle(0);
+#endif
 	ip46t_write(ipv6_enabled, "COMMIT\n");
 }
 
@@ -1661,6 +2075,99 @@ enum {
 	FW_VLAN_BLOCK_NGINX = 1 << 8,
 	FW_VLAN_BLOCK_UPNP = 1 << 9
 };
+
+static int firewall_port_list(const char *input, char *output, size_t size)
+{
+	const char *p = input;
+	char *end;
+	unsigned long first, last;
+	int slots = 0;
+
+	if (!*p || strlen(input) >= size)
+		return 0;
+
+	for (;;) {
+		if (!isdigit((unsigned char)*p))
+			return 0;
+		first = strtoul(p, &end, 10);
+		if (first == 0 || first > 65535)
+			return 0;
+		p = end;
+		slots++;
+		if (*p == '-' || *p == ':') {
+			p++;
+			if (!isdigit((unsigned char)*p))
+				return 0;
+			last = strtoul(p, &end, 10);
+			if (last < first || last > 65535)
+				return 0;
+			p = end;
+			slots++;
+		}
+		if (slots > 15)
+			return 0;
+		if (*p == '\0')
+			break;
+		if (*p++ != ',' || !*p)
+			return 0;
+	}
+
+	strlcpy(output, input, size);
+	for (char *q = output; *q; q++)
+		if (*q == '-')
+			*q = ':';
+	return 1;
+}
+
+static void filter_vlan_custom_ports(char *iptables)
+{
+	char key[32], ports[129];
+	char *protocols[] = { "tcp", "udp" };
+	unsigned int br;
+	size_t i;
+
+	for (br = 1; br < BRIDGE_COUNT; br++) {
+		if (!valid_ifname(lanface[br]))
+			continue;
+		for (i = 0; i < sizeof(protocols) / sizeof(protocols[0]); i++) {
+			snprintf(key, sizeof(key), "lan%u_fw_block_%s", br, protocols[i]);
+			const char *configured = nvram_safe_get(key);
+			if (!*configured)
+				continue;
+			if (!firewall_port_list(configured, ports, sizeof(ports))) {
+				syslog(LOG_ERR, "firewall: invalid port list in %s", key);
+				continue;
+			}
+			if (!iptables)
+				ip46t_write(ipv6_enabled, "-A INPUT -i %s -p %s -m multiport --dports %s -j DROP\n",
+				            lanface[br], protocols[i], ports);
+			else if (eval(iptables, "-I", "INPUT", "-i", lanface[br], "-p", protocols[i],
+			              "-m", "multiport", "--dports", ports, "-j", "DROP") != 0)
+				syslog(LOG_ERR, "firewall: failed to block %s ports on %s", protocols[i], lanface[br]);
+		}
+	}
+}
+
+#ifdef TCONFIG_OPENVPN
+static void filter_vpn_restrictions(char *iptables)
+{
+	char iface[IFNAMSIZ], chain[16];
+	unsigned int unit;
+
+	for (unit = 1; unit <= OVPN_SERVER_MAX; unit++) {
+		if (!(nvram_get_int("fw_vpn_restrict") & (1 << (unit - 1))))
+			continue;
+		snprintf(iface, sizeof(iface), "tun%u", OVPN_SERVER_BASEIF + unit);
+		snprintf(chain, sizeof(chain), "OVPNS%u", unit);
+		if (eval(iptables, "-I", "FORWARD", "-i", iface, "-j", "DROP") != 0) {
+			syslog(LOG_CRIT, "firewall: failed to install fallback drop for OpenVPN server %u", unit);
+			continue;
+		}
+		if (eval(iptables, "-I", "FORWARD", "-i", iface, "-j", chain) != 0)
+			syslog(LOG_CRIT, "firewall: OpenVPN server %u forwarding blocked: unable to install access chain", unit);
+	}
+}
+#endif
 
 static void filter_vlan_service_port(char *iptables, char *iface, char *protocol, int port)
 {
@@ -2051,7 +2558,7 @@ static void filter_forward(void)
 	char buffer[512];
 #endif
 	char lanAccess[(BRIDGE_COUNT * BRIDGE_COUNT) + 1];
-	const char *d, *sbr, *saddr, *dbr, *daddr, *desc;
+	const char *d, *sbr, *saddr, *dbr, *daddr, *desc, *protocol, *ports;
 #ifdef TCONFIG_DMZ
 	char *p, *c;
 #endif
@@ -2060,6 +2567,28 @@ static void filter_forward(void)
 	char lanN_ifname[] = "lanXX_ifname";
 	char lanN_ifname2[] = "lanXX_ifname";
 	unsigned int i, j;
+
+#ifdef TCONFIG_IPV6
+	ipv6_nat_guard(0);
+#endif
+
+#ifdef TCONFIG_OPENVPN
+	for (i = 1; i <= OVPN_SERVER_MAX; i++) {
+		if (nvram_get_int("fw_vpn_restrict") & (1 << (i - 1))) {
+			char chain[16];
+
+			ip46t_write(ipv6_enabled, ":OVPNS%u - [0:0]\n"
+			            "-A FORWARD -i tun%u -j OVPNS%u\n",
+			            i, OVPN_SERVER_BASEIF + i, i);
+			if (nvram_match("cstats_enable", "1")) {
+				snprintf(chain, sizeof(chain), "OVPNS%u", i);
+				ipt_account(chain);
+			}
+			ip46t_write(ipv6_enabled, "-A OVPNS%u -m state --state INVALID -j DROP\n"
+			            "-A OVPNS%u -m conntrack --ctdir REPLY --ctstate RELATED,ESTABLISHED -j ACCEPT\n", i, i);
+		}
+	}
+#endif
 
 #ifdef TOMATO64
 	{
@@ -2074,12 +2603,20 @@ static void filter_forward(void)
 			fc_udp = "! -p udp ";
 #endif /* TCONFIG_FULLCONENAT */
 		if (nvram_match("flow_offloading", "1")) {
-			ip46t_write(ipv6_enabled, "-A FORWARD -m state --state RELATED,ESTABLISHED %s-j FLOWOFFLOAD\n", fc_udp);
+			ipt_write("-A FORWARD -m state --state RELATED,ESTABLISHED %s-j FLOWOFFLOAD\n", fc_udp);
+#ifdef TCONFIG_IPV6
+			if (ipv6_enabled && !(ipv6_nat_mask | ipv6_snat_mask))
+				ip6t_write("-A FORWARD -m state --state RELATED,ESTABLISHED %s-j FLOWOFFLOAD\n", fc_udp);
+#endif
 		} else if (nvram_match("flow_offloading", "2")) {
 #ifdef TOMATO64_BCM53XX
 			modprobe("ctf");
 #endif /* TOMATO64_BCM53XX */
-			ip46t_write(ipv6_enabled, "-A FORWARD -m state --state RELATED,ESTABLISHED %s-j FLOWOFFLOAD --hw\n", fc_udp);
+			ipt_write("-A FORWARD -m state --state RELATED,ESTABLISHED %s-j FLOWOFFLOAD --hw\n", fc_udp);
+#ifdef TCONFIG_IPV6
+			if (ipv6_enabled && !(ipv6_nat_mask | ipv6_snat_mask))
+				ip6t_write("-A FORWARD -m state --state RELATED,ESTABLISHED %s-j FLOWOFFLOAD --hw\n", fc_udp);
+#endif
 		}
 #ifdef TOMATO64_BCM53XX
 		f_write_string("/sys/module/ctf/parameters/bridge", (nvram_match("flow_offloading", "2") && !foreach_wif(1, NULL, is_wet)) ? "1" : "0", 0, 0);
@@ -2116,7 +2653,7 @@ static void filter_forward(void)
 	}
 
 	if (nvram_match("cstats_enable", "1"))
-		ipt_account();
+		ipt_account("FORWARD");
 
 	for (i = 0; i < BRIDGE_COUNT; i++) {
 		if ((strcmp(lanface[i], "") != 0) || (i == 0))
@@ -2139,25 +2676,81 @@ static void filter_forward(void)
 			 * 5.6.7.8 = dst addr
 			 * desc = desc
 			 */
-			int src_f, dst_f;
+			int src_f, dst_f, src_bridge = -1, dst_bridge, vpn = 0;
+			long index;
+			char *end;
+			char port_match[160] = "", port_list[129], source_if[IFNAMSIZ];
+			const char *chain = "FORWARD";
+			char vpn_chain[16];
 
-			if ((vstrsep(b, "<", &d, &sbr, &saddr, &dbr, &daddr, &desc) < 6) || (*d != '1'))
+			protocol = ports = NULL;
+			if ((vstrsep(b, "<", &d, &sbr, &saddr, &dbr, &daddr, &desc, &protocol, &ports) < 6) || (*d != '1'))
 				continue;
+			index = strtol(dbr, &end, 10);
+			if (!*dbr || *end || index < 0 || index >= BRIDGE_COUNT)
+				continue;
+			dst_bridge = (int)index;
+			if (*sbr == 'v') {
+#ifdef TCONFIG_OPENVPN
+				index = strtol(sbr + 1, &end, 10);
+				if (!sbr[1] || *end || index < 1 || index > OVPN_SERVER_MAX ||
+				    !(nvram_get_int("fw_vpn_restrict") & (1 << (index - 1))))
+					continue;
+				vpn = (int)index;
+				snprintf(source_if, sizeof(source_if), "tun%d", OVPN_SERVER_BASEIF + vpn);
+				snprintf(vpn_chain, sizeof(vpn_chain), "OVPNS%d", vpn);
+				chain = vpn_chain;
+#else
+				continue;
+#endif
+			}
+			else {
+				index = strtol(sbr, &end, 10);
+				if (!*sbr || *end || index < 0 || index >= BRIDGE_COUNT || index == dst_bridge)
+					continue;
+				src_bridge = (int)index;
+				snprintf(source_if, sizeof(source_if), "br%d", src_bridge);
+			}
+			if (protocol && *protocol && strcmp(protocol, "any")) {
+				if (strcmp(protocol, "tcp") && strcmp(protocol, "udp")) {
+					syslog(LOG_ERR, "firewall: invalid LAN access protocol");
+					continue;
+				}
+				if (ports && *ports) {
+					if (!firewall_port_list(ports, port_list, sizeof(port_list))) {
+						syslog(LOG_ERR, "firewall: invalid LAN access port list");
+						continue;
+					}
+					snprintf(port_match, sizeof(port_match), "-p %s -m multiport --dports %s", protocol, port_list);
+				}
+				else
+					snprintf(port_match, sizeof(port_match), "-p %s", protocol);
+			}
+			else if (ports && *ports) {
+				syslog(LOG_ERR, "firewall: LAN access ports require TCP or UDP");
+				continue;
+			}
 			if (!(src_f = ipt_addr(src, sizeof(src), saddr, "src", (IPT_V4 | IPT_V6), 0, "LAN access", desc)))
 				continue;
 			if (!(dst_f = ipt_addr(dst, sizeof(dst), daddr, "dst", (IPT_V4 | IPT_V6), 0, "LAN access", desc)))
 				continue;
 
-			ip46t_flagged_write(ipv6_enabled, src_f & dst_f, "-A FORWARD -i %s%s -o %s%s %s %s -j ACCEPT\n", "br", sbr, "br", dbr, src, dst);
+			ip46t_flagged_write(ipv6_enabled, src_f & dst_f, "-A %s -i %s -o br%d %s %s %s -j ACCEPT\n",
+			                    chain, source_if, dst_bridge, src, dst, port_match);
 
-			if ((strcmp(src, "") == 0) && (strcmp(dst, "") == 0) &&
-			    (*sbr >= '0') && (*sbr < '0' + BRIDGE_COUNT) &&
-			    (*dbr >= '0') && (*dbr < '0' + BRIDGE_COUNT)) {
-				lanAccess[((*sbr - '0') + (*dbr - '0') * BRIDGE_COUNT)] = '1';
+			if (!vpn && !*src && !*dst && !*port_match) {
+				lanAccess[src_bridge + dst_bridge * BRIDGE_COUNT] = '1';
 			}
 		}
 	}
 	free(nv);
+
+#ifdef TCONFIG_OPENVPN
+	for (i = 1; i <= OVPN_SERVER_MAX; i++) {
+		if (nvram_get_int("fw_vpn_restrict") & (1 << (i - 1)))
+			ip46t_write(ipv6_enabled, "-A OVPNS%u -j DROP\n", i);
+	}
+#endif
 
 	ip46t_write(ipv6_enabled, "-A FORWARD -m state --state INVALID -j DROP\n"); /* drop if INVALID state */
 
@@ -2177,6 +2770,11 @@ static void filter_forward(void)
 	ipt_webmon();
 
 	load_geozones();
+
+#ifdef TCONFIG_IPV6
+	if (ipv6_enabled)
+		ipv6_dnat_filter_ok = ip6t_dnat(0, geozones6_ready);
+#endif
 
 	ip46t_write(ipv6_enabled,
 	            ":wanin - [0:0]\n"
@@ -2543,6 +3141,7 @@ static void filter_table(void)
 
 	filter_log();
 
+	filter_vlan_custom_ports(NULL);
 	filter_input();
 #ifdef TCONFIG_IPV6
 	if (ipv6_enabled) {
@@ -2561,6 +3160,167 @@ static void filter_table(void)
 	ip46t_write(ipv6_enabled, "COMMIT\n");
 }
 
+#ifdef TCONFIG_IPV6
+static int ipv6_nat_detach_chain(char *marker, char *chain, char *hook, int configured, int *chain_status)
+{
+	char *check_argv[] = { "ip6tables", "-w", "5", "-t", "nat", "-S", chain, NULL };
+	int owned = f_exists(marker), status, count;
+
+	*chain_status = -1;
+	if (!configured && !owned)
+		return 1;
+	*chain_status = _eval(check_argv, ">/dev/null", 0, NULL);
+	if ((*chain_status != 0 && *chain_status != 1) || (!owned && *chain_status == 0)) {
+		syslog(LOG_ERR, "IPv6 NAT: cannot claim chain %s", chain);
+		return 0;
+	}
+	if (owned && *chain_status == 0) {
+		for (count = 0; count < 16; count++) {
+			status = eval("ip6tables", "-w", "5", "-t", "nat", "-C", hook, "-j", chain);
+			if (status == 1)
+				break;
+			if (status != 0 || eval("ip6tables", "-w", "5", "-t", "nat", "-D", hook, "-j", chain) != 0) {
+				syslog(LOG_ERR, "IPv6 NAT: cannot detach chain %s", chain);
+				return 0;
+			}
+		}
+		if (count == 16) {
+			syslog(LOG_ERR, "IPv6 NAT: too many hooks for chain %s", chain);
+			return 0;
+		}
+	}
+	return 1;
+}
+
+static int ipv6_nat_remove_chain(char *marker, char *rules, char *chain, int chain_status)
+{
+	if (chain_status == 0 &&
+	    (eval("ip6tables", "-w", "5", "-t", "nat", "-F", chain) != 0 ||
+	     eval("ip6tables", "-w", "5", "-t", "nat", "-X", chain) != 0)) {
+		syslog(LOG_ERR, "IPv6 NAT: cannot remove chain %s", chain);
+		return 0;
+	}
+	unlink(marker);
+	unlink(rules);
+	return 1;
+}
+
+static void ipv6_nat_write_source_rules(FILE *fp)
+{
+	unsigned int i;
+
+	fprintf(fp, "*nat\n:T64V6_SNAT - [0:0]\n");
+	for (i = 0; i < ipv6_nat_prefix_count; i++) {
+		struct ipv6_nat_prefix *p = &ipv6_nat_prefixes[i];
+		if (!(ipv6_snat_ready & (1U << p->bridge)) || !valid_ifname(lanface[p->bridge]))
+			continue;
+		fprintf(fp, "-A T64V6_SNAT -o %s -s %s/%u -d %s/%u -j SNAT --to-source %s\n",
+		        lanface[p->bridge], p->network, p->length, p->network, p->length, ipv6_nat_wanaddr);
+	}
+	if (ipv6_nat_mask && valid_ifname(wan6face) && *ipv6_nat_wanaddr)
+		fprintf(fp, "-A T64V6_SNAT -o %s -m connlabel --label %d -j SNAT --to-source %s\n",
+		        wan6face, IPV6_NAT_LABEL, ipv6_nat_wanaddr);
+	fprintf(fp, "COMMIT\n");
+}
+
+static int update_ipv6_source_nat(int enabled)
+{
+	char *marker = "/var/run/t64-ipv6-snat";
+	char *rules = "/var/run/t64-ipv6-snat.rules";
+	char *restore_argv[] = { "ip6tables-restore", "-w", "5", "--noflush", rules, NULL };
+	int configured = enabled && (ipv6_nat_mask | ipv6_snat_mask);
+	int chain_status;
+	FILE *fp;
+
+	if (!ipv6_nat_detach_chain(marker, "T64V6_SNAT", "POSTROUTING", configured, &chain_status))
+		return 0;
+	if (chain_status == -1)
+		return 1;
+	if (!configured)
+		return ipv6_nat_remove_chain(marker, rules, "T64V6_SNAT", chain_status);
+	if (f_write_string(marker, "1", 0, 0) < 0 || !(fp = fopen(rules, "w"))) {
+		syslog(LOG_ERR, "IPv6 NAT: cannot create source NAT rules");
+		return 0;
+	}
+	ipv6_nat_write_source_rules(fp);
+	if (fclose(fp) != 0 || _eval(restore_argv, NULL, 0, NULL) != 0 ||
+	    eval("ip6tables", "-w", "5", "-t", "nat", "-I", "POSTROUTING", "-j", "T64V6_SNAT") != 0) {
+		syslog(LOG_ERR, "IPv6 NAT: unable to install source NAT rules");
+		return 0;
+	}
+	return 1;
+}
+
+static int update_ipv6_nat_guards(void)
+{
+	char *rules = "/var/run/t64-ipv6-nat-guards.rules";
+	char *argv[] = { "ip6tables-restore", "-w", "5", "--noflush", rules, NULL };
+	FILE *fp;
+
+	if (!(ipv6_nat_mask | ipv6_snat_mask))
+		return 1;
+	fp = fopen(rules, "w");
+	if (!fp) {
+		syslog(LOG_ERR, "IPv6 NAT: cannot create guard rules: %s", strerror(errno));
+		return 0;
+	}
+	ip6t_file = fp;
+	ip6t_write("*mangle\n");
+	ipv6_nat_mangle(1);
+	ip6t_write("COMMIT\n*filter\n");
+	ipv6_nat_guard(1);
+	ip6t_write("COMMIT\n");
+	ip6t_file = NULL;
+	if (fclose(fp) != 0 || _eval(argv, NULL, 0, NULL) != 0) {
+		syslog(LOG_ERR, "IPv6 NAT: cannot install forwarding guards");
+		return 0;
+	}
+	return 1;
+}
+
+static int update_ipv6_dnat(int enabled)
+{
+	char *marker = "/var/run/t64-ipv6-dnat";
+	char *rules = "/var/run/t64-ipv6-dnat.rules";
+	char *restore_argv[] = { "ip6tables-restore", "-w", "5", "--noflush", rules, NULL };
+	int configured = enabled && *nvram_safe_get("ipv6_dnat");
+	int chain_status;
+	FILE *fp;
+
+	if (!ipv6_nat_detach_chain(marker, "T64V6_DNAT", "PREROUTING", configured, &chain_status))
+		return 0;
+	if (chain_status == -1)
+		return 1;
+	if (!configured) {
+		return ipv6_nat_remove_chain(marker, rules, "T64V6_DNAT", chain_status);
+	}
+	if (f_write_string(marker, "1", 0, 0) < 0 || !(fp = fopen(rules, "w"))) {
+		syslog(LOG_ERR, "IPv6 DNAT: cannot create rules file");
+		return 0;
+	}
+	ip6t_file = fp;
+	ip6t_write("*nat\n:T64V6_DNAT - [0:0]\n");
+	if (!ip6t_dnat(1, geozones6_ready)) {
+		fclose(fp);
+		ip6t_file = NULL;
+		return 0;
+	}
+	ip6t_write("COMMIT\n");
+	if (fclose(fp) != 0) {
+		ip6t_file = NULL;
+		syslog(LOG_ERR, "IPv6 DNAT: cannot write rules file");
+		return 0;
+	}
+	ip6t_file = NULL;
+	if (_eval(restore_argv, NULL, 0, NULL) != 0 ||
+	    eval("ip6tables", "-w", "5", "-t", "nat", "-A", "PREROUTING", "-j", "T64V6_DNAT") != 0) {
+		syslog(LOG_ERR, "IPv6 DNAT: unable to install rules");
+		return 0;
+	}
+	return 1;
+}
+#endif
+
 int start_firewall(void)
 {
 	DIR *dir;
@@ -2577,6 +3337,8 @@ int start_firewall(void)
 	char *iptrestore_argv[] = { "iptables-restore", (char *)ipt_fname, NULL };
 #ifdef TCONFIG_IPV6
 	char *ip6trestore_argv[] = { "ip6tables-restore", (char *)ip6t_fname, NULL };
+	int ip6_restore_ok = 1;
+	int ip6_nat_ok = 1;
 #endif
 
 #if defined(TCONFIG_OPENVPN) || defined(TCONFIG_WIREGUARD)
@@ -2609,6 +3371,7 @@ int start_firewall(void)
 	geozones4_ready = 0;
 #ifdef TCONFIG_IPV6
 	geozones6_ready = 0;
+	ipv6_dnat_filter_ok = 0;
 #endif
 
 	mwan_count = mwan_active_num();
@@ -2749,6 +3512,15 @@ int start_firewall(void)
 
 #ifdef TCONFIG_IPV6
 	strlcpy(wan6face, get_wan6face(), sizeof(wan6face));
+#ifdef DEBUG_IPTFILE
+	if (!debug_only)
+#endif
+	if (ipv6_enabled && (nvram_get_int("ipv6_nat66_vlans") | nvram_get_int("ipv6_snat66_vlans")) &&
+	    !start_ipv6_nat_watch())
+		ip6_nat_ok = 0;
+	prepare_ipv6_nat();
+	ipv6_nat_rebuilding = ipv6_enabled &&
+	                      ((ipv6_nat_mask | ipv6_snat_mask) || f_exists("/var/run/t64-ipv6-snat"));
 #endif
 	wanfaces_initialized = 1;
 
@@ -2878,6 +3650,17 @@ int start_firewall(void)
 	}
 #endif
 
+#ifdef TCONFIG_IPV6
+	if (ipv6_nat_rebuilding) {
+		if (!ipv6_nat_hold(1) || !ipv6_nat_flush_conntrack())
+			ip6_nat_ok = 0;
+		if (!ip6_nat_ok) {
+			notice_set("ip6tables", "IPv6 NAT: unable to protect forwarding; see system log.");
+			ipv6_nat_stop_forwarding();
+		}
+	}
+#endif
+
 	save_webmon();
 
 #ifdef TCONFIG_UPNP
@@ -2917,7 +3700,7 @@ int start_firewall(void)
 	}
 
 #ifdef TCONFIG_IPV6
-	if (ipv6_enabled) {
+	if (ipv6_enabled && ip6_nat_ok) {
 		/* Quite a few functions will blindly attempt to manipulate iptables, colliding with us.
 		 * Retry a few times with increasing wait time to resolve collision.
 		 */
@@ -2933,6 +3716,7 @@ int start_firewall(void)
 			}
 		}
 		if (n < 5) {
+			ip6_restore_ok = 0;
 #if defined(TCONFIG_OPENVPN) || defined(TCONFIG_WIREGUARD)
 			ks_restore_ok = 0;
 #endif
@@ -2942,10 +3726,16 @@ int start_firewall(void)
 			led(LED_DIAG, LED_ON);
 		}
 	}
-	else {
+	else if (!ipv6_enabled) {
 		eval("ip6tables", "-F");
 		eval("ip6tables", "-t", "mangle", "-F");
 	}
+	else
+		ip6_restore_ok = 0;
+	if (!update_ipv6_dnat(ipv6_enabled && ip6_restore_ok && ipv6_dnat_filter_ok))
+		notice_set("ip6tables", "Unable to install IPv6 DNAT rules; see system log.");
+	else if (ipv6_enabled && !ipv6_dnat_filter_ok && *nvram_safe_get("ipv6_dnat"))
+		notice_set("ip6tables", "Unable to generate IPv6 DNAT rules; see system log.");
 #endif
 
 #ifdef TCONFIG_UPNP
@@ -2958,6 +3748,10 @@ int start_firewall(void)
 	simple_unlock("restrictions");
 	sched_restrictions();
 	enable_ip_forward();
+#ifdef TCONFIG_IPV6
+	if (ipv6_nat_rebuilding && !ip6_nat_ok)
+		ipv6_nat_stop_forwarding();
+#endif
 
 #ifdef TCONFIG_DMZ
 	led(LED_DMZ, dmz_dst(NULL, 0));
@@ -3056,12 +3850,45 @@ int start_firewall(void)
 
 	fix_chain_in_drop();
 
-	run_nvscript("script_fire", NULL, 1);
+#ifdef TCONFIG_IPV6
+	if (!ipv6_nat_rebuilding || (ip6_nat_ok && ip6_restore_ok))
+#endif
+		run_nvscript("script_fire", NULL, 1);
 
 	filter_vlan_local_services("iptables");
+	filter_vlan_custom_ports("iptables");
+#ifdef TCONFIG_OPENVPN
+	filter_vpn_restrictions("iptables");
+#endif
 #ifdef TCONFIG_IPV6
-	if (ipv6_enabled)
+	if (ipv6_enabled) {
 		filter_vlan_local_services("ip6tables");
+		filter_vlan_custom_ports("ip6tables");
+#ifdef TCONFIG_OPENVPN
+		filter_vpn_restrictions("ip6tables");
+#endif
+	}
+	if (!ipv6_enabled) {
+		if (!update_ipv6_source_nat(0))
+			notice_set("ip6tables", "Unable to remove IPv6 NAT rules; see system log.");
+	}
+	else if (ipv6_nat_rebuilding) {
+		if (!ip6_nat_ok || !ip6_restore_ok ||
+		    eval("ip6tables", "-w", "5", "-t", "raw", "-C", "PREROUTING", "-m", "comment",
+		         "--comment", "t64-ipv6-nat-hold", "-j", "DROP") != 0 ||
+		    !update_ipv6_source_nat(1) || !update_ipv6_nat_guards() ||
+		    !ipv6_nat_hold(0)) {
+			notice_set("ip6tables", "IPv6 NAT could not be installed; IPv6 forwarding is blocked.");
+			syslog(LOG_CRIT, "IPv6 NAT: firewall rebuild failed; blocking IPv6 forwarding");
+			ipv6_nat_stop_forwarding();
+		}
+		else if (f_exists("/var/run/t64-ipv6-nat-blocked"))
+			notice_set("ip6tables", "IPv6 forwarding was disabled after a NAT failure; reboot to restore it.");
+		else if ((ipv6_nat_mask | ipv6_snat_mask) &&
+		         (!valid_ifname(wan6face) || !*ipv6_nat_wanaddr ||
+		          (ipv6_snat_mask & ~ipv6_snat_ready)))
+			notice_set("ip6tables", "IPv6 NAT is blocking traffic: a WAN address or VLAN prefix is unavailable.");
+	}
 #endif
 
 	allow_fastnat("firewall", can_enable_fastnat);

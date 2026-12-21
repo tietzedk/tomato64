@@ -18,7 +18,6 @@
 #endif /* TOMATO64 */
 
 #define OVPN_CLIENT_BASEIF	10
-#define OVPN_SERVER_BASEIF	20
 
 #define IF_SIZE			8
 
@@ -788,6 +787,10 @@ void start_ovpn_server(int unit)
 		logmsg(LOG_ERR, "invalid interface type, %.3s", nvram_safe_get(buffer));
 		return;
 	}
+	if (if_type != OVPN_IF_TUN && (nvram_get_int("fw_vpn_restrict") & (1 << (unit - 1)))) {
+		logmsg(LOG_ERR, "OpenVPN server%d: restricted forwarding requires a TUN interface", unit);
+		return;
+	}
 
 	/* Build interface name */
 	snprintf(iface, IF_SIZE, "%s%d", nvram_safe_get(buffer), (unit + OVPN_SERVER_BASEIF));
@@ -1280,11 +1283,14 @@ void start_ovpn_server(int unit)
 
 		snprintf(buffer, BUF_SIZE, "vpns%d_firewall", unit);
 		if (!nvram_contains_word(buffer, "external")) {
-			fprintf(fp, "iptables -I INPUT -i %s -j %s\n"
-			            "iptables -I FORWARD -i %s -j ACCEPT\n",
-			            iface, chain_in_accept,
-			            iface);
-			write_ovpn_cstats_rules(fp, iface, "-i");
+			fprintf(fp, "iptables -I INPUT -i %s -j %s\n", iface, chain_in_accept);
+			if (nvram_get_int("fw_vpn_restrict") & (1 << (unit - 1)))
+				fprintf(fp, "iptables -I FORWARD -i %s -j DROP\n"
+				            "iptables -I FORWARD -i %s -j OVPNS%d\n", iface, iface, unit);
+			else
+				fprintf(fp, "iptables -I FORWARD -i %s -j ACCEPT\n", iface);
+			if (!(nvram_get_int("fw_vpn_restrict") & (1 << (unit - 1))))
+				write_ovpn_cstats_rules(fp, iface, "-i");
 #ifdef TCONFIG_BCMARM
 			if (!nvram_get_int("ctf_disable")) { /* bypass CTF if enabled */
 				fprintf(fp, "iptables -t mangle -I PREROUTING -i %s -j MARK --set-mark 0x01/0x7\n"
@@ -1326,10 +1332,12 @@ void start_ovpn_server(int unit)
 
 			snprintf(buffer, BUF_SIZE, "vpns%d_firewall", unit);
 			if (!nvram_contains_word(buffer, "external")) {
-				fprintf(fp, "ip6tables -I INPUT -i %s -j %s\n"
-				            "ip6tables -I FORWARD -i %s -j ACCEPT\n",
-				            iface, chain_in_accept,
-				            iface);
+				fprintf(fp, "ip6tables -I INPUT -i %s -j %s\n", iface, chain_in_accept);
+				if (nvram_get_int("fw_vpn_restrict") & (1 << (unit - 1)))
+					fprintf(fp, "ip6tables -I FORWARD -i %s -j DROP\n"
+					            "ip6tables -I FORWARD -i %s -j OVPNS%d\n", iface, iface, unit);
+				else
+					fprintf(fp, "ip6tables -I FORWARD -i %s -j ACCEPT\n", iface);
 			}
 		}
 #endif

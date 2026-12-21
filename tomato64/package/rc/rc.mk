@@ -42,6 +42,7 @@ define RC_INSTALL_TARGET_CMDS
 	ln -sf rc $(TARGET_DIR)/sbin/halt
 	ln -sf rc $(TARGET_DIR)/sbin/redial
 	ln -sf rc $(TARGET_DIR)/sbin/wanlink
+	$(if $(filter y,$(TCONFIG_IPV6)),ln -sf rc $(TARGET_DIR)/sbin/ipv6-nat-watch)
 	ln -sf rc $(TARGET_DIR)/sbin/mwanroute
 	ln -sf rc $(TARGET_DIR)/sbin/gpio
 	ln -sf rc $(TARGET_DIR)/sbin/sched

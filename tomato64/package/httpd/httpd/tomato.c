@@ -355,6 +355,8 @@ const aspapi_t aspapi[] = {
 	{ "lan" #i "_ipaddr",		V_LENGTH(0, 15)			}, \
 	{ "lan" #i "_netmask",		V_LENGTH(0, 15)			}, \
 	{ "lan" #i "_fw_vlan_services",	V_RANGE(0, 1023)		}, /* service block bitmask */ \
+	{ "lan" #i "_fw_block_tcp",	V_LENGTH(0, 128)		}, \
+	{ "lan" #i "_fw_block_udp",	V_LENGTH(0, 128)		}, \
 	{ "lan" #i "_proto",		V_LENGTH(0, 6)			}, \
 	{ "lan" #i "_stp",		V_LENGTH(0, 1)			}, \
 	{ "dhcpd" #i "_startip",	V_LENGTH(0, 15) 		}, \
@@ -895,6 +897,8 @@ static const nvset_t nvset_list[] = {
 	{ "ipv6_6rd_borderrelay",	V_IP				},
 	{ "ipv6_6rd_ipv4masklen",	V_RANGE(0, 32)			},
 	{ "ipv6_vlan",			V_RANGE(0, (1U<<(BRIDGE_COUNT-1))-1)},	/* Enable IPv6: bit 0 = LAN1, bit 1 = LAN2, bit 2 = LAN3 (depending on BRIDGE_COUNT) */
+	{ "ipv6_nat66_vlans",		V_RANGE(0, (1U << BRIDGE_COUNT) - 1)	},
+	{ "ipv6_snat66_vlans",		V_RANGE(0, (1U << BRIDGE_COUNT) - 1)	},
 	{ "ipv6_isp_opt",		V_01				},	/* see router/rc/wan.c --> add default route ::/0 */
 	{ "ipv6_pdonly",		V_01				},	/* Request DHCPv6 Prefix Delegation Only (send ia-pd and NO send ia-na) */
 	{ "ipv6_rapid_commit",		V_01				},	/* DHCP6 client - shorten the address assignment process from a 4-message to a 2-message exchange; default: off --> can cause problems and must be support by the server */	
@@ -1167,6 +1171,7 @@ static const nvset_t nvset_list[] = {
 #else
 	{ "lan_access",			V_LENGTH(0, 16384)		},
 #endif /* TOMATO64 */
+	{ "fw_vpn_restrict",		V_RANGE(0, 15)			}, /* TOMATO64 */
 
 /* advanced-wireless */
 	{ "wl_country_code",		V_LENGTH(0, 4)			},	/* Country code */
@@ -1310,6 +1315,7 @@ static const nvset_t nvset_list[] = {
 #ifdef TCONFIG_IPV6
 /* forward-basic-ipv6 */
 	{ "ipv6_portforward",		V_LENGTH(0, 4096)		},
+	{ "ipv6_dnat",			V_LENGTH(0, 8192)		},
 #endif
 
 /* forward-triggered */

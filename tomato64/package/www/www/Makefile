@@ -473,6 +473,7 @@ else
 	sed -i $(INSTALLDIR)/www/tomato.css -e "/OPENVPN-BEGIN/,/OPENVPN-END/d"
 	sed -i $(INSTALLDIR)/www/tomato.js -e "/OPENVPN-BEGIN/,/OPENVPN-END/d"
 	sed -i $(INSTALLDIR)/www/about.asp -e "/OPENVPN-BEGIN/,/OPENVPN-END/d"
+	sed -i $(INSTALLDIR)/www/advanced-access.asp -e "/OPENVPN-BEGIN/,/OPENVPN-END/d"
 	sed -i $(INSTALLDIR)/www/advanced-dhcpdns.asp -e "/OPENVPN-BEGIN/,/OPENVPN-END/d"
 	sed -i $(INSTALLDIR)/www/isup.jsx -e "/OPENVPN-BEGIN/,/OPENVPN-END/d"
 endif

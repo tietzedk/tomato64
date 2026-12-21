@@ -89,6 +89,7 @@ typedef enum { IPT_TABLE_NAT, IPT_TABLE_FILTER, IPT_TABLE_MANGLE } ipt_table_t;
 /* wireguard max count */
 #define WG_INTERFACE_MAX	3
 /* OpenVPN clients/servers count */
+#define OVPN_SERVER_BASEIF	20
 #ifdef TOMATO64
 #define OVPN_SERVER_MAX		4
 #else
@@ -208,6 +209,9 @@ extern void start_redial(char *prefix);
 extern void stop_redial(char *prefix);
 extern int redial_main(int argc, char **argv);
 extern int wanlink_main(int argc, char **argv);
+#ifdef TCONFIG_IPV6
+extern int ipv6_nat_watch_main(int argc, char **argv);
+#endif
 extern void start_wanlink(char *prefix);
 extern void stop_wanlink(char *prefix);
 
@@ -540,6 +544,7 @@ extern void ipt_forward(ipt_table_t table, int geozones_ready);
 extern void ipt_triggered(ipt_table_t table);
 #ifdef TCONFIG_IPV6
 extern void ip6t_forward(int geozones_ready);
+extern int ip6t_dnat(int nat, int geozones_ready);
 #endif
 
 /* restrict.c */

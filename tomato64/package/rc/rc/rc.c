@@ -1001,6 +1001,7 @@ static const applets_t applets[] = {
 #ifdef TCONFIG_IPV6
 	{ "ipv6-up",			ip6up_main			},
 	{ "ipv6-down",			ip6down_main			},
+	{ "ipv6-nat-watch",		ipv6_nat_watch_main		},
 #endif
 #ifdef TCONFIG_PPTPD
 	{ "pptpc_ip-up",		pptpc_ipup_main			},

@@ -20,13 +20,19 @@
 
 <script>
 
-//	<% nvram ("lan_ifname,lan_access,t_model_name,os_version");%>
+//	<% nvram ("lan_ifname,lan_access,fw_vpn_restrict,vpns_if,t_model_name,os_version");%>
 
 var cprefix = 'advanced_access';
 
 var lanOptions = [];
 for (var i = 0; i <= MAX_BRIDGE_ID; ++i)
 	lanOptions.push([i, 'LAN'+i+' (br'+i+')']);
+
+var sourceOptions = lanOptions.slice();
+/* OPENVPN-BEGIN */
+for (var i = 1; i <= OVPN_SERVER_COUNT; ++i)
+	sourceOptions.push(['v'+i, 'OpenVPN server '+i]);
+/* OPENVPN-END */
 
 var la = new TomatoGrid();
 la.setup = function() {
@@ -37,21 +43,22 @@ la.setup = function() {
 	this.init('la-grid', 'sort', 200, [
 /* TOMATO64-END */
 	{ type: 'checkbox', prefix: '<div class="centered">', suffix: '<\/div>' },
-	{ type: 'select', options: lanOptions, prefix: '<div class="centered">', suffix: '<\/div>' },
+	{ type: 'select', options: sourceOptions, prefix: '<div class="centered">', suffix: '<\/div>' },
 	{ type: 'text', maxlen: 80 },
 	{ type: 'select', options: lanOptions, prefix: '<div class="centered">', suffix: '<\/div>' },
 	{ type: 'text', maxlen: 80 },
-	{ type: 'text', maxlen: 32 }]);
-	this.headerSet(['On','Src','Src Address','Dst','Dst Address','Description']);
+	{ type: 'text', maxlen: 32 },
+	{ type: 'select', options: [['any','Any'],['tcp','TCP'],['udp','UDP']] },
+	{ type: 'text', maxlen: 128 }]);
+	this.headerSet(['On','Src','Src Address','Dst','Dst Address','Description','Protocol','Dst ports']);
 
 	var r = nvram.lan_access.split('>');
 	for (var i = 0; i < r.length; ++i) {
 		if (r[i].length) {
 			var l = r[i].split('<');
 			l[0] *= 1;
-			l[1] *= 1;
 			l[3] *= 1;
-			la.insertData(-1, [ l[0],l[1],l[2],l[3],l[4],l[5] ] );
+			la.insertData(-1, [ l[0],l[1],l[2],l[3],l[4],l[5],l[6] || 'any',l[7] || '' ] );
 		}
 	}
 
@@ -72,7 +79,6 @@ la.sortCompare = function(a, b) {
 			r = cmpIP(da[col], db[col]);
 		break;
 		case 0: /* on */
-		case 1: /* src br */
 		case 3: /* dst br */
 			r = cmpInt(da[col], db[col]);
 		break;
@@ -90,6 +96,8 @@ la.resetNewEditor = function() {
 	f[2].value='';
 	f[4].value='';
 	f[5].value='';
+	f[6].value='any';
+	f[7].value='';
 	var total=0;
 	for (var i = 0; i <= MAX_BRIDGE_ID; i++) {
 		var j = (i == 0) ? '' : i.toString();
@@ -126,7 +134,7 @@ la.verifyFields = function(row, quiet) {
 		}
 	}
 
-	if (f[1].selectedIndex == f[3].selectedIndex) {
+	if (f[1].value == f[3].value) {
 		var m = 'Source and Destination interfaces must be different';
 		ferror.set(f[1], m, quiet);
 		ferror.set(f[3], m, quiet);
@@ -155,21 +163,32 @@ la.verifyFields = function(row, quiet) {
 
 	f[5].value = f[5].value.replace(/>/g, '_');
 	if (!v_nodelim(f[5], quiet, 'Description')) return 0;
+	if (f[7].value && f[6].value == 'any') {
+		ferror.set(f[7], 'Select TCP or UDP when specifying ports', quiet);
+		return 0;
+	}
+	if (f[7].value && !v_iptport(f[7], quiet)) return 0;
+	var slots = f[7].value ? f[7].value.split(',').reduce(function(n, p) { return n + (p.indexOf('-') >= 0 ? 2 : 1); }, 0) : 0;
+	if (slots > 15) {
+		ferror.set(f[7], 'At most 15 ports; each range counts as two', quiet);
+		return 0;
+	}
+	ferror.clear(f[7]);
 
 	return 1;
 }
 
 la.dataToView = function(data) {
-	return [(data[0] != 0) ? '&#x2b50' : '', 'LAN'+data[1],data[2],'LAN'+data[3],data[4],data[5] ];
+	return [(data[0] != 0) ? '&#x2b50' : '', (String(data[1]).charAt(0) == 'v' ? 'OpenVPN server '+String(data[1]).substring(1) : 'LAN'+data[1]),data[2],'LAN'+data[3],data[4],data[5],data[6],data[7] ];
 }
 
 la.dataToFieldValues = function (data) {
-	return [(data[0] != 0) ? 'checked' : '',data[1],data[2],data[3],data[4],data[5] ];
+	return [(data[0] != 0) ? 'checked' : '',data[1],data[2],data[3],data[4],data[5],data[6],data[7] ];
 }
 
 la.fieldValuesToData = function(row) {
 	var f = fields.getAll(row);
-	return [f[0].checked ? 1 : 0,f[1].selectedIndex,f[2].value,f[3].selectedIndex,f[4].value,f[5].value ];
+	return [f[0].checked ? 1 : 0,f[1].value,f[2].value,f[3].value,f[4].value,f[5].value,f[6].value,f[7].value ];
 }
 
 function save() {
@@ -184,6 +203,19 @@ function save() {
 		s += ladata[i].join('<')+'>';
 	}
 	fom.lan_access.value = s;
+/* OPENVPN-BEGIN */
+	var mask = 0;
+	for (var i = 1; i <= OVPN_SERVER_COUNT; ++i) {
+		var restriction = E('_f_vpn_restrict'+i);
+		if (restriction.checked && nvram['vpns'+i+'_if'] != 'tun') {
+			ferror.set(restriction, 'Restricted forwarding requires a TUN server', 0);
+			return;
+		}
+		ferror.clear(restriction);
+		if (restriction.checked) mask |= 1 << (i - 1);
+	}
+	fom.fw_vpn_restrict.value = mask;
+/* OPENVPN-END */
 
 	form.submit(fom, 1);
 }
@@ -211,6 +243,9 @@ function init() {
 <input type="hidden" name="_nextpage" value="advanced-access.asp">
 <input type="hidden" name="_service" value="firewall-restart">
 <input type="hidden" name="lan_access">
+<!-- OPENVPN-BEGIN -->
+<input type="hidden" name="fw_vpn_restrict">
+<!-- OPENVPN-END -->
 
 <!-- / / / -->
 
@@ -218,6 +253,14 @@ function init() {
 <div class="section">
 	<div class="tomato-grid" id="la-grid"></div>
 	<script>writeGridButtons();</script>
+	<!-- OPENVPN-BEGIN -->
+	<script>
+		var vpnFields = [];
+		for (var i = 1; i <= OVPN_SERVER_COUNT; ++i)
+			vpnFields.push({ title: 'Restrict OpenVPN server '+i+' forwarding', name: 'f_vpn_restrict'+i, type: 'checkbox', value: (nvram.fw_vpn_restrict & (1 << (i - 1))) != 0, suffix: ' &nbsp;<small>TUN only; permits matching rules and established replies, blocks other forwarding<\/small>' });
+		createFieldTable('', vpnFields);
+	</script>
+	<!-- OPENVPN-END -->
 </div>
 
 <!-- / / / -->
@@ -229,6 +272,10 @@ function init() {
 		<li><b>Src Address</b> <i>(optional)</i> - Source address allowed. Ex: "1.2.3.4", "1.2.3.4-2.3.4.5", "1.2.3.0/24".</li>
 		<li><b>Dst</b> - Destination LAN bridge.</li>
 		<li><b>Dst Address</b> <i>(optional)</i> - Destination address inside the LAN.</li>
+		<li><b>Protocol and Dst ports</b> - Optionally restrict a rule to TCP or UDP and a comma-separated list of ports or ranges.</li>
+		<!-- OPENVPN-BEGIN -->
+		<li>OpenVPN source rules apply when forwarding restrictions are enabled for that TUN server. Unmatched forwarding is dropped; router access is unaffected.</li>
+		<!-- OPENVPN-END -->
 	</ul>
 </div>
 

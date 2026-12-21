@@ -180,6 +180,96 @@ exit:
 }
 
 #ifdef TCONFIG_IPV6
+static int ipv6_dnat_port(const char *s)
+{
+	char *end;
+	long n;
+
+	if (!s || !*s || !isdigit((unsigned char)*s))
+		return 0;
+	n = strtol(s, &end, 10);
+	return *end == '\0' && n >= 1 && n <= 65535;
+}
+
+int ip6t_dnat(int nat, int geozones_ready)
+{
+	char *nv, *nvp, *b, *end;
+	const char *enabled, *source, *external, *xport, *protocol, *target, *dport, *zone, *desc;
+	const char *iface, *p;
+	struct in6_addr external_addr, target_addr;
+	char ext_ip[INET6_ADDRSTRLEN], dst_ip[INET6_ADDRSTRLEN], set_match[64];
+	long bridge, geo;
+	int i;
+
+	nvp = nv = strdup(nvram_safe_get("ipv6_dnat"));
+	if (!nv) {
+		syslog(LOG_ERR, "IPv6 DNAT: cannot read rules");
+		return 0;
+	}
+	while ((b = strsep(&nvp, ">")) != NULL) {
+		if (!*b)
+			continue;
+		if (vstrsep(b, "<", &enabled, &source, &external, &xport, &protocol,
+		            &target, &dport, &zone, &desc) != 9) {
+			syslog(LOG_ERR, "IPv6 DNAT: malformed rule");
+			continue;
+		}
+		if (strcmp(enabled, "1"))
+			continue;
+		if (!strcmp(source, "wan"))
+			iface = wan6face;
+		else {
+			bridge = strtol(source, &end, 10);
+			if (!*source || *end || bridge < 0 || bridge >= BRIDGE_COUNT) {
+				syslog(LOG_ERR, "IPv6 DNAT: invalid source in rule \"%s\"", desc);
+				continue;
+			}
+			iface = lanface[bridge];
+		}
+		if (!*iface) {
+			syslog(LOG_WARNING, "IPv6 DNAT: source interface unavailable for rule \"%s\"", desc);
+			continue;
+		}
+		for (p = iface; *p; p++)
+			if (!isalnum((unsigned char)*p) && !strchr("_.-:@", *p))
+				break;
+		if (*p || !ipv6_dnat_port(xport) || !ipv6_dnat_port(dport) ||
+		    (strcmp(protocol, "tcp") && strcmp(protocol, "udp") && strcmp(protocol, "both")) ||
+		    inet_pton(AF_INET6, external, &external_addr) != 1 ||
+		    inet_pton(AF_INET6, target, &target_addr) != 1 ||
+		    IN6_IS_ADDR_UNSPECIFIED(&external_addr) || IN6_IS_ADDR_MULTICAST(&external_addr) ||
+		    IN6_IS_ADDR_LINKLOCAL(&external_addr) || IN6_IS_ADDR_LOOPBACK(&external_addr) ||
+		    IN6_IS_ADDR_UNSPECIFIED(&target_addr) || IN6_IS_ADDR_MULTICAST(&target_addr) ||
+		    IN6_IS_ADDR_LINKLOCAL(&target_addr) || IN6_IS_ADDR_LOOPBACK(&target_addr)) {
+			syslog(LOG_ERR, "IPv6 DNAT: invalid rule \"%s\"", desc);
+			continue;
+		}
+		geo = strtol(zone, &end, 10);
+		if (!*zone || *end || geo < 0 || geo > 8 || (geo && !geozones_ready)) {
+			syslog(LOG_ERR, "IPv6 DNAT: unavailable or invalid zone in rule \"%s\"", desc);
+			continue;
+		}
+		inet_ntop(AF_INET6, &external_addr, ext_ip, sizeof(ext_ip));
+		inet_ntop(AF_INET6, &target_addr, dst_ip, sizeof(dst_ip));
+		if (geo)
+			snprintf(set_match, sizeof(set_match), "-m set --match-set geo%ldv6 src", geo);
+		else
+			*set_match = '\0';
+		for (i = 0; i < 2; i++) {
+			if (strcmp(protocol, "both") && strcmp(protocol, tcpudp[i]))
+				continue;
+			if (nat)
+				ip6t_write("-A T64V6_DNAT -i %s -d %s -p %s --dport %s %s -j DNAT --to-destination [%s]:%s\n",
+				           iface, ext_ip, tcpudp[i], xport, set_match, dst_ip, dport);
+			else
+				ip6t_write("-A FORWARD -i %s -d %s -p %s --dport %s -m conntrack --ctstate DNAT --ctorigdst %s --ctorigdstport %s %s -j ACCEPT\n",
+				           iface, dst_ip, tcpudp[i], dport, ext_ip, xport, set_match);
+		}
+	}
+	free(nv);
+	return 1;
+}
+
 void ip6t_forward(int geozones_ready)
 {
 	char *nv, *nvp, *b;

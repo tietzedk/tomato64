@@ -326,6 +326,8 @@ struct nvram_tuple bsd_defaults[] = {
 	{ "lan" #i "_ipaddr",		""				}, \
 	{ "lan" #i "_netmask",		""				}, \
 	{ "lan" #i "_fw_vlan_services",	"2"				}, /* preserve the existing OpenVPN VLAN block */ \
+	{ "lan" #i "_fw_block_tcp",	""				}, \
+	{ "lan" #i "_fw_block_udp",	""				}, \
 	{ "lan" #i "_stp",		"0"				}, \
 /* #ifdef TOMATO64 */ \
 	{ "lan" #i "_ifnames_vlan",	""				}, \
@@ -817,6 +819,8 @@ struct nvram_tuple router_defaults[] = {
 #ifdef TCONFIG_IPV6
 	/* IPv6 parameters */
 	{ "ipv6_service",		""				},	/* [''|native|native-pd|6to4|sit|other] */
+	{ "ipv6_nat66_vlans",		"0"				},
+	{ "ipv6_snat66_vlans",		"0"				},
 #ifdef TCONFIG_RTNPLUS /* RT-N+ */
 	{ "ipv6_debug",			"0"				},	/* enable/show debug infos */
 #endif
@@ -1336,6 +1340,7 @@ struct nvram_tuple router_defaults[] = {
 /* advanced-firewall */
 	{ "nf_loopback",		"0"				},
 	{ "fw_strict_input",		"1"				},	/* block inter-bridge access to router IPs */
+	{ "fw_vpn_restrict",		"0"				},
 	{ "block_wan",			"1"				},	/* block inbound icmp */
 	{ "block_wan_limit",		"1"				},
 	{ "block_wan_limit_icmp",	"3"				},
@@ -1420,6 +1425,7 @@ struct nvram_tuple router_defaults[] = {
 #endif
 #ifdef TCONFIG_IPV6
 	{ "ipv6_portforward",		""				},
+	{ "ipv6_dnat",			""				},
 #endif
 #ifdef TCONFIG_DMZ
 	{ "dmz_enable",			"0"				},
