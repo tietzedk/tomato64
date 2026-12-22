@@ -1261,6 +1261,12 @@ void start_wan_done(char *wan_ifname, char *prefix)
 			start_igmp_proxy();
 			start_udpxy();
 		}
+#ifdef TOMATO64
+		else if (nvram_get_int("multicast_pass") && *nvram_safe_get("multicast_upstream")) {
+			stop_igmp_proxy();
+			start_igmp_proxy();
+		}
+#endif
 		if (nvram_get_int("ntp_ready") && !first_ntp_sync) {
 			stop_httpd();
 			start_httpd();

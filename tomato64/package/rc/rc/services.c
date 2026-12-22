@@ -1875,6 +1875,32 @@ void start_igmp_proxy(void)
 			if (nvram_get_int("multicast_quickleave"))
 				fprintf(fp, "quickleave\n");
 
+#ifdef TOMATO64
+			nv = nvram_safe_get("multicast_upstream");
+			if (*nv) {
+				int found = 0;
+				for (i = 0; i < BRIDGE_COUNT; i++) {
+					const char *ifname = bridge_nvram_get(i, "ifname", key, sizeof(key));
+					if (strncmp(ifname, "br", 2) != 0 || strcmp(ifname, nv) != 0)
+						continue;
+					get_bridge_prefix(i, lan_prefix, sizeof(lan_prefix));
+					snprintf(igmp_buffer, sizeof(igmp_buffer), "multicast_%s", lan_prefix);
+					if (!nvram_get_int(igmp_buffer)) {
+						fprintf(fp, "phyint %s upstream ratelimit 0 threshold 1\n", ifname);
+						found = 1;
+					}
+					break;
+				}
+				if (!found) {
+					logmsg(LOG_ERR, "igmpproxy: invalid or conflicting LAN upstream interface");
+					fclose(fp);
+					unlink(igmpcfg);
+					return;
+				}
+				count = 1;
+			}
+			else
+#endif
 			for (wan_unit = 1; wan_unit <= mwan_num; ++wan_unit) {
 				get_wan_prefix(wan_unit, wan_prefix, sizeof(wan_prefix));
 				if ((check_wanup(wan_prefix)) && (get_wanx_proto(wan_prefix) != WP_DISABLED)) {

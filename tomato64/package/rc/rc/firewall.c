@@ -2828,6 +2828,33 @@ static void filter_forward(void)
 		}
 	}
 
+#if defined(TOMATO64) && defined(TCONFIG_PROXY)
+	if (nvram_match("multicast_pass", "1") && !f_exists("/etc/igmp.alt") &&
+	    *nvram_safe_get("multicast_upstream")) {
+		for (br = 0; br < BRIDGE_COUNT; br++) {
+			char prefix[12], multicast_key[32];
+			get_bridge_nvram_key(br, "ifname", lanN_ifname, sizeof(lanN_ifname));
+			if (strncmp(nvram_safe_get(lanN_ifname), "br", 2) != 0 ||
+			    !nvram_match("multicast_upstream", nvram_safe_get(lanN_ifname)))
+				continue;
+			get_bridge_prefix(br, prefix, sizeof(prefix));
+			snprintf(multicast_key, sizeof(multicast_key), "multicast_%s", prefix);
+			if (nvram_match(multicast_key, "1"))
+				continue;
+			for (br2 = 0; br2 < BRIDGE_COUNT; br2++) {
+				if (br == br2)
+					continue;
+				get_bridge_prefix(br2, prefix, sizeof(prefix));
+				snprintf(multicast_key, sizeof(multicast_key), "multicast_%s", prefix);
+				get_bridge_nvram_key(br2, "ifname", lanN_ifname2, sizeof(lanN_ifname2));
+				if (nvram_match(multicast_key, "1") &&
+				    strncmp(nvram_safe_get(lanN_ifname2), "br", 2) == 0)
+					ipt_write("-A FORWARD -i %s -o %s -p udp -d 224.0.0.0/4 -j ACCEPT\n",
+					          nvram_safe_get(lanN_ifname), nvram_safe_get(lanN_ifname2));
+			}
+		}
+	}
+#endif
 	for (br = 0; br < BRIDGE_COUNT; br++) {
 		get_bridge_nvram_key(br, "ifname", lanN_ifname, sizeof(lanN_ifname));
 		if (strncmp(nvram_safe_get(lanN_ifname), "br", 2) == 0) {

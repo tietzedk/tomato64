@@ -989,6 +989,9 @@ static const nvset_t nvset_list[] = {
 	{ "multicast_lan",		V_01				},
 	{ "multicast_quickleave",	V_01				},
 	{ "multicast_custom",		V_TEXT(0, 2048)			},
+#ifdef TOMATO64
+	{ "multicast_upstream",		V_LENGTH(0, 15)			},
+#endif
 	{ "udpxy_enable",		V_01				},
 	{ "udpxy_lan",			V_01				},
 	{ "udpxy_stats",		V_01				},

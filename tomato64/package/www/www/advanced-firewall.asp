@@ -36,7 +36,7 @@ table.firewall-nat-matrix { min-width: 360px; }
 //	<% nvram("block_wan,block_wan_limit,block_wan_limit_icmp,nf_loopback,fw_strict_input,lan_fw_vlan_services,ne_syncookies,DSCP_fix_enable,multicast_pass,multicast_lan,multicast_quickleave,multicast_custom,lan_ifname,udpxy_enable,udpxy_lan,udpxy_stats,udpxy_clients,udpxy_port,udpxy_wanface,ne_snat,emf_enable,force_igmpv2,wan_dhcp_pass,fw_blackhole,tcp_clamp_disable"); %>
 /* TOMATO64-REMOVE-END */
 /* TOMATO64-BEGIN */
-//	<% nvram("block_wan,block_wan_limit,block_wan_limit_icmp,nf_loopback,fw_strict_input,lan_fw_vlan_services,lan_fw_block_tcp,lan_fw_block_udp,ipv6_nat66_vlans,ipv6_snat66_vlans,ne_syncookies,DSCP_fix_enable,multicast_pass,multicast_lan,multicast_quickleave,multicast_custom,lan_ifname,udpxy_enable,udpxy_lan,udpxy_stats,udpxy_clients,udpxy_port,udpxy_wanface,ne_snat,emf_enable,force_igmpv2,wan_dhcp_pass,fw_blackhole,tcp_clamp_disable,flow_offloading,wed_offloading,bridger_enable,packet_steering,steering_flows,steering_flows_custom"); %>
+//	<% nvram("block_wan,block_wan_limit,block_wan_limit_icmp,nf_loopback,fw_strict_input,lan_fw_vlan_services,lan_fw_block_tcp,lan_fw_block_udp,ipv6_nat66_vlans,ipv6_snat66_vlans,ne_syncookies,DSCP_fix_enable,multicast_pass,multicast_lan,multicast_quickleave,multicast_custom,multicast_upstream,lan_ifname,udpxy_enable,udpxy_lan,udpxy_stats,udpxy_clients,udpxy_port,udpxy_wanface,ne_snat,emf_enable,force_igmpv2,wan_dhcp_pass,fw_blackhole,tcp_clamp_disable,flow_offloading,wed_offloading,bridger_enable,packet_steering,steering_flows,steering_flows_custom"); %>
 /* TOMATO64-END */
 
 var cprefix = 'advanced_firewall';
@@ -92,6 +92,29 @@ function verifyFields(focused, quiet) {
 	}
 
 	E('_f_multicast_quickleave').disabled = !enable_mcast;
+
+/* TOMATO64-BEGIN */
+	var upstream = E('_multicast_upstream');
+	upstream.disabled = !enable_mcast || !mcast_lan_selected;
+	if (!upstream.disabled && upstream.value) {
+		var upstreamFound = false;
+		for (var i = 0; i <= MAX_BRIDGE_ID; ++i) {
+			var p = i ? i : '';
+			if (nvram['lan'+p+'_ifname'] != upstream.value)
+				continue;
+			upstreamFound = true;
+			if (E('_f_multicast_lan'+p).checked) {
+				ferror.set(upstream, 'The upstream bridge cannot also be downstream.', quiet);
+				return 0;
+			}
+		}
+		if (!upstreamFound) {
+			ferror.set(upstream, 'Select an available upstream bridge.', quiet);
+			return 0;
+		}
+	}
+	ferror.clear(upstream);
+/* TOMATO64-END */
 
 	var mcast_custom_enable = 0;
 /* disable multicast_custom textarea if lanX is checked / selected */
@@ -490,6 +513,19 @@ for (var bridgeId = 1; bridgeId <= MAX_BRIDGE_ID; ++bridgeId)
 /* PROXY-BEGIN */
 		fields.push({ title: 'Enable IGMP proxy', name: 'f_multicast', type: 'checkbox', value: nvram.multicast_pass == '1' });
 
+/* TOMATO64-BEGIN */
+		var upstreamOptions = [['', 'WAN (automatic)']], upstreamFound = !nvram.multicast_upstream;
+		for (var i = 0; i <= MAX_BRIDGE_ID; ++i) {
+			var p = i ? i : '', ifname = nvram['lan'+p+'_ifname'];
+			if (ifname != 'br'+i) continue;
+			upstreamOptions.push([ifname, 'LAN'+i+' ('+ifname+')']);
+			if (ifname == nvram.multicast_upstream) upstreamFound = true;
+		}
+		if (!upstreamFound)
+			upstreamOptions.push(['__missing__', 'Unavailable: '+escapeHTML(nvram.multicast_upstream)]);
+		fields.push({ title: 'IGMP upstream interface', indent: 2, name: 'multicast_upstream', type: 'select', options: upstreamOptions, value: upstreamFound ? nvram.multicast_upstream : '__missing__' });
+/* TOMATO64-END */
+
 		for (var i = 0; i <= MAX_BRIDGE_ID; ++i) {
 			var p = i ? i : '';
 			fields.push({ title: 'LAN'+i, indent: 2, name: 'f_multicast_lan'+p, type: 'checkbox', value: (nvram['multicast_lan'+p] == '1') });
@@ -565,6 +601,9 @@ for (var bridgeId = 1; bridgeId <= MAX_BRIDGE_ID; ++bridgeId)
 	<i>IGMP proxy:</i><br>
 	<ul>
 		<li><b>LANx</b> - Add the corresponding brx interface to igmp.conf (Ex.: phyint br0 downstream ratelimit 0 threshold 1).</li>
+<!-- TOMATO64-BEGIN -->
+		<li><b>IGMP upstream interface</b> - Select WAN or a LAN bridge. A LAN upstream allows IPv4 multicast UDP forwarding to the selected downstream bridges, even when inter-bridge access is blocked.</li>
+<!-- TOMATO64-END -->
 		<li><b>Enable quickleave</b> - Send a Leave IGMP message upstream as soon as it receives a Leave message for any downstream interface.</li>
 		<li><b>Custom configuration</b> - Use custom config for IGMP proxy instead of tomato default config. You must define one (or more) upstream interface(s) and one or more downstream interfaces. Refer to the <a href="https://github.com/pali/igmpproxy/blob/master/igmpproxy.conf" class="new_window">IGMP proxy example configuration</a> and <a href="https://github.com/pali/igmpproxy/commit/b55e0125c79fc9dbc95c6d6ab1121570f0c6f80f" class="new_window">IGMP proxy commit b55e0125c79fc9d</a> for details.</li>
 		<li><b>Note</b> - You can use your own custom config file (/etc/igmp.alt).</li>

@@ -1361,6 +1361,9 @@ struct nvram_tuple router_defaults[] = {
 	{ "multicast_lan",		"0"				},	/* on LAN (br0) */
 	{ "multicast_quickleave",	"1"				},	/* enable quickleave mode */
 	{ "multicast_custom",		""				},	/* custom config for IGMP proxy instead of default config */
+#ifdef TOMATO64
+	{ "multicast_upstream",		""				},
+#endif
 	{ "udpxy_enable",		"0"				},
 	{ "udpxy_lan",			"0"				},	/* listen on LAN (br0) */
 	{ "udpxy_stats",		"0"				},
