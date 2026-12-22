@@ -330,12 +330,20 @@ const aspapi_t aspapi[] = {
  #define WAN_BLOCK_EXTRA(i)
 #endif
 
+#ifdef TOMATO64
+ #define WAN_BLOCK_LOCAL_DNS(i) \
+	{ "wan" #i "_dns_hostname",	V_LENGTH(0, 253)		},
+#else
+ #define WAN_BLOCK_LOCAL_DNS(i)
+#endif
+
 #define WAN_BLOCK(i) \
 	WAN_BLOCK_CORE(i) \
 	WAN_BLOCK_BCMARM(i) \
 	WAN_BLOCK_USB(i) \
 	WAN_BLOCK_ZEBRA(i) \
-	WAN_BLOCK_EXTRA(i)
+	WAN_BLOCK_EXTRA(i) \
+	WAN_BLOCK_LOCAL_DNS(i)
 
 #ifdef TCONFIG_UPNP
  #define UPNP_LAN(i) \
@@ -949,6 +957,10 @@ static const nvset_t nvset_list[] = {
 	{ "dns_block_dotq",		V_01				},	/* block forwarded DoT/DoQ in firewall */
 	{ "dnsmasq_debug",		V_01				},
 	{ "dnsmasq_custom",		V_TEXT(0, 4096)			},
+#ifdef TOMATO64
+	{ "dnsmasq_local_hosts",	V_TEXT(0, 4096)			},
+	{ "dnsmasq_wan_hostname",	V_LENGTH(0, 253)		},
+#endif
 	{ "dnsmasq_q",			V_RANGE(0, 7)			},	/* bitfield quiet bit0=dhcp, 1=dhcp6, 2=ra */
 	{ "dnsmasq_gen_names",		V_01				},	/* generate a name for DHCP clients which do not otherwise have one */
 	{ "dnsmasq_edns_size",		V_RANGE(512, 4096)		},	/* dnsmasq EDNS packet size (default 1280) */

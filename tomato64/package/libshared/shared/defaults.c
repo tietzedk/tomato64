@@ -315,12 +315,20 @@ struct nvram_tuple bsd_defaults[] = {
  #define WAN_BLOCK_EXTRA(i)
 #endif
 
+#ifdef TOMATO64
+ #define WAN_BLOCK_LOCAL_DNS(i) \
+	{ "wan" #i "_dns_hostname",	""				},
+#else
+ #define WAN_BLOCK_LOCAL_DNS(i)
+#endif
+
 #define WAN_BLOCK(i) \
 	WAN_BLOCK_CORE(i) \
 	WAN_BLOCK_BCMARM(i) \
 	WAN_BLOCK_USB(i) \
 	WAN_BLOCK_ZEBRA(i) \
-	WAN_BLOCK_EXTRA(i)
+	WAN_BLOCK_EXTRA(i) \
+	WAN_BLOCK_LOCAL_DNS(i)
 
 #define BRIDGE_BLOCK_CORE(i) \
 	{ "lan" #i "_ipaddr",		""				}, \
@@ -1317,6 +1325,10 @@ struct nvram_tuple router_defaults[] = {
 	{ "dns_block_dotq",		"0"				},
 	{ "dnsmasq_debug",		"0"				},
 	{ "dnsmasq_custom",		""				},
+#ifdef TOMATO64
+	{ "dnsmasq_local_hosts",	""				},
+	{ "dnsmasq_wan_hostname",	""				},
+#endif
 	{ "dnsmasq_static_only",	"0"				},
 	{ "dnsmasq_q",			"0"				},	/* Bit0=quiet-dhcp, 1=dhcp6, 2=ra */
 	{ "dnsmasq_gen_names",		"0"				},

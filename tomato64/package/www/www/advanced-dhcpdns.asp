@@ -19,7 +19,7 @@
 
 <script>
 
-//	<% nvram("dnsmasq_q,ipv6_service,ipv6_radvd,ipv6_dhcpd,ipv6_lease_time,ipv6_fast_ra,ipv6_dns_lan,dhcpd_dmdns,dhcpd_gwmode,dns_intcpt,dhcpc_minpkt,dnsmasq_custom,dnsmasq_onion_support,dnsmasq_gen_names,dhcpd_lmax,dhcpc_custom,dns_norebind,dns_fwd_local,dns_priv_override,dns_block_dotq,dhcpd_ostatic,dnsmasq_debug,dnsmasq_edns_size,dnssec_enable,dnssec_method,dnscrypt_proxy,dnscrypt_priority,dnscrypt_port,dnscrypt_resolver,dnscrypt_log,dnscrypt_manual,dnscrypt_provider_name,dnscrypt_provider_key,dnscrypt_resolver_address,dnscrypt_ephemeral_keys,stubby_proxy,stubby_priority,stubby_log,stubby_force_tls13,stubby_port,stubby_custom,ctrld_proxy,ctrld_priority,ctrld_port,ctrld_protocol,ctrld_endpoint,ctrld_bootstrap_ip,ctrld_ip_stack,ctrld_log,ctrld_filelog,wan_wins,mdns_enable,mdns_reflector,lan_ifname,dnsmasq_tftp,dnsmasq_tftp_path,dnsmasq_pxelan,dnsmasq_safe,wan_addget,wan_proto"); %>
+//	<% nvram("dnsmasq_local_hosts,dnsmasq_wan_hostname,wan_dns_hostname,mwan_num,dnsmasq_q,ipv6_service,ipv6_radvd,ipv6_dhcpd,ipv6_lease_time,ipv6_fast_ra,ipv6_dns_lan,dhcpd_dmdns,dhcpd_gwmode,dns_intcpt,dhcpc_minpkt,dnsmasq_custom,dnsmasq_onion_support,dnsmasq_gen_names,dhcpd_lmax,dhcpc_custom,dns_norebind,dns_fwd_local,dns_priv_override,dns_block_dotq,dhcpd_ostatic,dnsmasq_debug,dnsmasq_edns_size,dnssec_enable,dnssec_method,dnscrypt_proxy,dnscrypt_priority,dnscrypt_port,dnscrypt_resolver,dnscrypt_log,dnscrypt_manual,dnscrypt_provider_name,dnscrypt_provider_key,dnscrypt_resolver_address,dnscrypt_ephemeral_keys,stubby_proxy,stubby_priority,stubby_log,stubby_force_tls13,stubby_port,stubby_custom,ctrld_proxy,ctrld_priority,ctrld_port,ctrld_protocol,ctrld_endpoint,ctrld_bootstrap_ip,ctrld_ip_stack,ctrld_log,ctrld_filelog,wan_wins,mdns_enable,mdns_reflector,lan_ifname,dnsmasq_tftp,dnsmasq_tftp_path,dnsmasq_pxelan,dnsmasq_safe,wan_addget,wan_proto"); %>
 
 var cprefix = 'advanced_dhcpdns';
 var height = 0;
@@ -90,9 +90,132 @@ function mayClose(event) {
 	}
 }
 
+/* TOMATO64-BEGIN */
+function localDnsHostnameValid(name) {
+	if (!name || name.length > 253) return false;
+	return name.split('.').every(function(label) {
+		return label.length > 0 && label.length <= 63 &&
+			/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label);
+	});
+}
+
+function localDnsIPv4Valid(ip) {
+	var octets = ip.split('.');
+	return octets.length == 4 && octets.every(function(octet) {
+		return /^(0|[1-9][0-9]{0,2})$/.test(octet) && +octet <= 255;
+	});
+}
+
+function localDnsIPv6Valid(ip) {
+/* IPV6-BEGIN */
+	if (ip.indexOf(':') < 0) return false;
+	if (ip.indexOf('.') >= 0) {
+		var lastColon = ip.lastIndexOf(':');
+		if (!localDnsIPv4Valid(ip.slice(lastColon + 1))) return false;
+		ip = ip.slice(0, lastColon + 1)+'0:0';
+	}
+	var halves = ip.split('::');
+	if (halves.length > 2) return false;
+	var groups = [];
+	for (var i = 0; i < halves.length; i++) {
+		if (halves[i]) groups = groups.concat(halves[i].split(':'));
+	}
+	return groups.every(function(group) { return /^[0-9a-f]{1,4}$/i.test(group); }) &&
+		(halves.length == 2 ? groups.length < 8 : groups.length == 8);
+/* IPV6-END */
+	return false;
+}
+
+function localDnsNamesValid(names) {
+	return names.length > 0 && names.split(/[ \t\r]+/).every(localDnsHostnameValid);
+}
+
+var localDnsGrid = new TomatoGrid();
+
+localDnsGrid.setup = function() {
+	this.init('local-dns-grid', '', 500, [
+		{ type: 'text', maxlen: 15 },
+		{ type: 'text', maxlen: 45 },
+		{ type: 'text', maxlen: 4096 }
+	]);
+	this.headerSet(['IPv4 Address', 'IPv6 Address', 'Hostnames']);
+	var lines = nvram.dnsmasq_local_hosts.split('\n'), rows = [];
+	for (var i = 0; i < lines.length; i++) {
+		var line = lines[i].replace(/^[ \t\r]+|[ \t\r]+$/g, '');
+		if (!line) continue;
+		var parts = line.split(/[ \t\r]+/), ip = parts.shift();
+		var names = parts.join(' '), column = ip.indexOf(':') >= 0 ? 1 : 0;
+		var row = null;
+		for (var j = 0; j < rows.length; j++) {
+			if (rows[j][2] == names && !rows[j][column] && rows[j][1-column]) {
+				row = rows[j];
+				break;
+			}
+		}
+		if (!row) {
+			row = ['', '', names];
+			rows.push(row);
+		}
+		row[column] = ip;
+	}
+	for (var i = 0; i < rows.length; i++)
+		this.insertData(-1, rows[i]);
+	this.showNewEditor();
+	this.recolor();
+}
+
+localDnsGrid.verifyFields = function(row, quiet) {
+	var f = fields.getAll(row);
+	f[0].value = f[0].value.trim();
+	f[1].value = f[1].value.trim();
+	f[2].value = f[2].value.trim().replace(/[ \t\r]+/g, ' ');
+	if ((!f[0].value && !f[1].value) || (f[0].value && !localDnsIPv4Valid(f[0].value))) {
+		ferror.set(f[0], 'Enter a valid IPv4 address or provide an IPv6 address.', quiet);
+		return false;
+	}
+	ferror.clear(f[0]);
+	if (f[1].value && !localDnsIPv6Valid(f[1].value)) {
+		ferror.set(f[1], 'Enter a valid IPv6 address supported by this firmware.', quiet);
+		return false;
+	}
+	ferror.clear(f[1]);
+	if (!localDnsNamesValid(f[2].value)) {
+		ferror.set(f[2], 'Enter one or more valid hostnames separated by spaces.', quiet);
+		return false;
+	}
+	ferror.clear(f[2]);
+	return true;
+}
+
+function verifyLocalDns(quiet) {
+	for (var i = 1; i <= localDnsWanCount(); i++) {
+		var wan = E('_'+localDnsWanKey(i));
+		if (wan.value && !localDnsHostnameValid(wan.value)) {
+			ferror.set(wan, 'Enter a valid DNS hostname or leave empty.', quiet);
+			return false;
+		}
+		ferror.clear(wan);
+	}
+	return true;
+}
+
+function localDnsWanCount() {
+	var count = parseInt(nvram.mwan_num, 10);
+	return isNaN(count) || count < 1 || count > MAXWAN_NUM ? 1 : count;
+}
+
+function localDnsWanKey(unit) {
+	return unit == 1 ? 'dnsmasq_wan_hostname' : 'wan'+unit+'_dns_hostname';
+}
+/* TOMATO64-END */
+
 function verifyFields(focused, quiet) {
 	var vis = { }, v, a, b, c, i;
 
+/* TOMATO64-BEGIN */
+	if (!verifyLocalDns(quiet))
+		return 0;
+/* TOMATO64-END */
 	var activePriority = -1;
 /* DNSCRYPT-BEGIN */
 	var dnscrypt_on = E('_f_dnscrypt_proxy').checked;
@@ -419,6 +542,35 @@ function finishSave(fom, retries) {
 }
 
 function save() {
+/* TOMATO64-BEGIN */
+	if (localDnsGrid.isEditing()) {
+		alert('Finish editing the local DNS record before saving.');
+		return;
+	}
+	var newDnsFields = fields.getAll(localDnsGrid.newEditor);
+	if (newDnsFields[0].value.trim() || newDnsFields[1].value.trim() || newDnsFields[2].value.trim()) {
+		alert('Add or clear the new local DNS record before saving.');
+		return;
+	}
+	var dnsRows = localDnsGrid.getAllData(), dnsLines = [];
+	for (var d = 0; d < dnsRows.length; d++) {
+		if ((!dnsRows[d][0] && !dnsRows[d][1]) ||
+		    (dnsRows[d][0] && !localDnsIPv4Valid(dnsRows[d][0])) ||
+		    (dnsRows[d][1] && !localDnsIPv6Valid(dnsRows[d][1])) ||
+		    !localDnsNamesValid(dnsRows[d][2])) {
+			alert('Edit or remove the invalid local DNS record at row '+(d+1)+'.');
+			return;
+		}
+		if (dnsRows[d][0]) dnsLines.push(dnsRows[d][0]+' '+dnsRows[d][2]);
+		if (dnsRows[d][1]) dnsLines.push(dnsRows[d][1]+' '+dnsRows[d][2]);
+	}
+	var dnsHosts = dnsLines.join('\n');
+	if (dnsHosts.length > 4096) {
+		alert('Local DNS records must not exceed 4096 characters.');
+		return;
+	}
+	E('t_fom').dnsmasq_local_hosts.value = dnsHosts;
+/* TOMATO64-END */
 	if (!verifyFields(null, 0))
 		return;
 
@@ -578,6 +730,9 @@ function init() {
 
 <input type="hidden" name="_nextpage" value="advanced-dhcpdns.asp">
 <input type="hidden" name="_service">
+<!-- TOMATO64-BEGIN -->
+<input type="hidden" name="dnsmasq_local_hosts">
+<!-- TOMATO64-END -->
 <input type="hidden" name="dhcpd_dmdns">
 <input type="hidden" name="dhcpc_minpkt">
 <input type="hidden" name="dhcpd_gwmode">
@@ -843,6 +998,29 @@ function init() {
 		createFieldTable('', serverFields);
 	</script>
 </div>
+
+<!-- / / / -->
+
+<!-- TOMATO64-BEGIN -->
+<div class="section-title">Local DNS Hosts</div>
+<div class="section">
+	<script>
+		var localDnsFields = [];
+		for (var w = 1; w <= localDnsWanCount(); w++) {
+			var key = localDnsWanKey(w);
+			localDnsFields.push({ title: 'WAN'+w+' DNS hostname', name: key, type: 'text', maxlen: 253, size: 50, value: nvram[key], suffix: ' <small>(blank: wan'+w+'-ip)<\/small>' });
+		}
+		localDnsFields.push({ title: '', text: 'These DNS records do not change the router system hosts file or the hostname sent to the WAN DHCP server.' });
+		createFieldTable('', localDnsFields);
+	</script>
+	<div class="tomato-grid" id="local-dns-grid"></div>
+	<small>Enter an IPv4 address, an IPv6 address, or both, and one or more hostnames separated by spaces, e.g. server.example.com server.</small>
+<!-- IPV6-BEGIN -->
+	<small>IPv6 records use a complete address and do not follow changes to delegated prefixes.</small>
+<!-- IPV6-END -->
+	<script>localDnsGrid.setup();</script>
+</div>
+<!-- TOMATO64-END -->
 
 <!-- / / / -->
 

@@ -434,6 +434,80 @@ static void write_dhcp_ranges(FILE *f, int *do_dhcpd_hosts, int *do_dns_ptr, cha
 	*do_dns_ptr = do_dns;
 }
 
+#ifdef TOMATO64
+static int local_dns_hostname_valid(const char *name)
+{
+	const char *p;
+	size_t label = 0, len = strlen(name);
+
+	if (len == 0 || len > 253)
+		return 0;
+	for (p = name; ; p++) {
+		unsigned char c = *p;
+		if (c == '.' || c == '\0') {
+			if (label == 0 || label > 63 || p[-1] == '-')
+				return 0;
+			if (c == '\0')
+				return 1;
+			label = 0;
+		}
+		else {
+			if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			      (c >= '0' && c <= '9') || (c == '-' && label > 0)))
+				return 0;
+			label++;
+		}
+	}
+}
+
+static void write_local_dns_hosts(FILE *hf)
+{
+	char *copy, *next, *line, *save, *ip, *name;
+	struct in_addr addr;
+#ifdef TCONFIG_IPV6
+	struct in6_addr addr6;
+#endif
+	unsigned int line_number = 0;
+	size_t line_len, i;
+	int valid, count;
+
+	copy = strdup(nvram_safe_get("dnsmasq_local_hosts"));
+	if (!copy) {
+		logmsg(LOG_ERR, "dnsmasq: unable to allocate local DNS hosts");
+		return;
+	}
+	next = copy;
+	while ((line = strsep(&next, "\n")) != NULL) {
+		line_number++;
+		line_len = strlen(line);
+		save = NULL;
+		ip = strtok_r(line, " \t\r", &save);
+		if (!ip)
+			continue;
+		valid = inet_pton(AF_INET, ip, &addr) == 1;
+#ifdef TCONFIG_IPV6
+		if (!valid)
+			valid = inet_pton(AF_INET6, ip, &addr6) == 1;
+#endif
+		count = 0;
+		while ((name = strtok_r(NULL, " \t\r", &save)) != NULL) {
+			count++;
+			if (!local_dns_hostname_valid(name))
+				valid = 0;
+		}
+		if (!valid || !count) {
+			logmsg(LOG_WARNING, "dnsmasq: invalid local DNS hosts line %u", line_number);
+			continue;
+		}
+		for (i = 0; i < line_len; i++)
+			if (line[i] == '\0' || line[i] == '\r')
+				line[i] = ' ';
+		fprintf(hf, "%s\n", line);
+	}
+	free(copy);
+}
+#endif /* TOMATO64 */
+
 static FILE *write_static_hosts(void)
 {
 	FILE *hf;
@@ -462,8 +536,31 @@ static FILE *write_static_hosts(void)
 			if ((!*p) || (strcmp(p, "0.0.0.0") == 0))
 				p = "127.0.0.1";
 
+#ifdef TOMATO64
+			{
+				char wan_key[32];
+				const char *wan_name;
+
+				if (i == 1)
+					wan_name = nvram_safe_get("dnsmasq_wan_hostname");
+				else {
+					snprintf(wan_key, sizeof(wan_key), "wan%u_dns_hostname", i);
+					wan_name = nvram_safe_get(wan_key);
+				}
+				if (*wan_name) {
+					if (local_dns_hostname_valid(wan_name)) {
+						fprintf(hf, "%s %s\n", p, wan_name);
+						continue;
+					}
+					logmsg(LOG_WARNING, "dnsmasq: invalid WAN%u DNS hostname", i);
+				}
+			}
+#endif
 			fprintf(hf, "%s wan%u-ip\n", p, i);
 		}
+#ifdef TOMATO64
+		write_local_dns_hosts(hf);
+#endif
 	}
 
 	return hf;
